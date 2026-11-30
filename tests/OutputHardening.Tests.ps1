@@ -122,7 +122,7 @@ Describe 'Every script hardens its output the same way' {
         $allScripts |
             Where-Object {
                 $_.Name -ne 'Show-EntraSmsVoiceSweepGui.ps1' -and
-                (Get-Content -LiteralPath $_.FullName -Raw) -match 'Export-Csv'
+                (Get-Content -LiteralPath $_.FullName -Raw) -match '\|\s*Export-Csv\b'
             } |
             ForEach-Object { @{ Name = $_.BaseName; Path = $_.FullName } }
     )
@@ -151,6 +151,19 @@ Describe 'Every script hardens its output the same way' {
         $normalize = { param($t) (($t -split "`n") | ForEach-Object { $_.TrimEnd() -replace '^\s+', '' }) -join "`n" }
 
         (& $normalize $actual) | Should -Be (& $normalize $reference) -Because "$Name must harden output identically to the assessment"
+    }
+
+    It 'defines an identical <Helper> in <Name>' -TestCases @(
+        foreach ($s in 'Invoke-EntraSmsVoiceSweep', 'Compare-EntraSmsVoiceAssessment', 'New-EntraSmsVoiceEstateReport') {
+            foreach ($h in 'New-ProtectedDirectory', 'Write-ProtectedFile') {
+                @{ Name = $s; Helper = $h; Path = Join-Path (Split-Path -Parent $PSScriptRoot) "$s.ps1" }
+            }
+        }) {
+        param($Name, $Helper, $Path)
+        # The private-first write is only as good as its weakest copy.
+        $normalize = { param($t) (($t -split "`n") | ForEach-Object { $_.TrimEnd() -replace '^\s+', '' }) -join "`n" }
+        (& $normalize (Get-FunctionText -Path $Path -Name $Helper)) |
+            Should -Be (& $normalize (Get-FunctionText -Path (Get-AssessmentScriptPath) -Name $Helper)) -Because "$Name must write privately like the assessment"
     }
 
     It 'guards its CSV with the same Protect-CsvInjection as the assessment in <Name>' -TestCases $csvWriters {
@@ -223,17 +236,23 @@ Describe 'Write-ProtectedFile: no report is readable early or visible half-writt
         @(Get-ChildItem -LiteralPath $script:Dir -Force -Filter '*.partial').Count | Should -Be 0
     }
 
-    It 'is the only way the assessment writes a file' {
-        # Every Export-Csv, Set-Content and Out-File in the assessment writes to the temporary
-        # path a Write-ProtectedFile writer is handed, so no new export can skip it unnoticed.
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Get-AssessmentScriptPath), [ref]$null, [ref]$null)
+    It 'is the only way <_> writes a report file' -ForEach @(
+        'Get-EntraSmsVoiceMigrationImpact.ps1', 'Invoke-EntraSmsVoiceSweep.ps1',
+        'Compare-EntraSmsVoiceAssessment.ps1', 'New-EntraSmsVoiceEstateReport.ps1') {
+        # Every Export-Csv, Set-Content and Out-File writes to the temporary path a
+        # Write-ProtectedFile writer is handed, so no new export can skip the private-first
+        # write unnoticed. The sweep's per-job handoff files are the one exception: they
+        # live inside a folder New-PrivateHandoffDirectory already restricted.
+        $path = Join-Path (Split-Path -Parent $PSScriptRoot) $_
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
         $writes = @($ast.FindAll({
                     $args[0] -is [System.Management.Automation.Language.CommandAst] -and
                     $args[0].GetCommandName() -in @('Export-Csv', 'Set-Content', 'Out-File')
                 }, $true))
         $writes.Count | Should -BeGreaterThan 0
         foreach ($write in $writes) {
-            $write.Extent.Text | Should -Match '-LiteralPath \$Destination\b' -Because "line $($write.Extent.StartLineNumber) must write through Write-ProtectedFile"
+            if ($write.Extent.Text -match '\$paramPath|\$summaryPath') { continue }
+            $write.Extent.Text | Should -Match '-LiteralPath \$Destination\b' -Because "$_ line $($write.Extent.StartLineNumber) must write through Write-ProtectedFile"
         }
     }
 }

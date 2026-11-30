@@ -678,9 +678,9 @@ $controls.BtnRun.Add_Click({
             return
         }
 
-        if (-not (Test-Path -LiteralPath $reportRootValue)) {
-            New-Item -ItemType Directory -Path $reportRootValue -Force | Out-Null
-        }
+        # The report folder is not created here. The sweep creates it, and every missing
+        # level above it, already restricted; a plain New-Item here would win the race and
+        # leave the folder holding every customer's exports with inherited permissions.
 
         # The tenant list is written to a locked-down temp file and removed afterwards. It
         # names every customer being assessed, which is not user rows but is not nothing.
