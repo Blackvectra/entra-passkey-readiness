@@ -216,6 +216,18 @@ begin {
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
 
+    function ConvertTo-ConsoleSafeText {
+        # Policy, strength and group names are typed by whoever administers the customer tenant,
+        # and the console is where a technician reads the verdict. An ESC in a name is a terminal
+        # escape sequence (recolor, rewrite the line above, retitle the window); a newline or
+        # U+2028 forges a fake line such as a green "NO enabled policy" being absent; bidi
+        # overrides reorder what is shown. Each becomes U+FFFD so the tampering stays visible
+        # instead of silently vanishing. Display only: the CSVs keep the raw value.
+        param([AllowNull()][AllowEmptyString()][string]$Text)
+        if ([string]::IsNullOrEmpty($Text)) { return $Text }
+        return [regex]::Replace($Text, '[\p{Cc}\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069]', [string][char]0xFFFD)
+    }
+
     function ConvertTo-SafeLabel {
         # Filesystem-safe folder name. Customer labels come from an operator-supplied CSV,
         # but that CSV may be generated from a PSA export, so treat it as untrusted input:
@@ -290,10 +302,35 @@ begin {
         # by the operator (C:\Reports, a home directory) and changing its permissions would be
         # a surprise this tool has no business springing. -SkipAclHardening, as everywhere,
         # leaves permissions as the location gives them.
+        #
+        # Under a shared parent (/tmp, a team share) another account can win the race and create
+        # a level first, or plant a link where the folder should be. CreateDirectory succeeds
+        # quietly on an existing folder, so without the checks below the reports would land in a
+        # folder somebody else owns and can read. A level this call meant to create that already
+        # exists, a link, or a folder owned by another account (Administrators is accepted on
+        # Windows, where it owns folders an elevated operator creates) stops the run instead.
         param(
             [Parameter(Mandatory)][string]$Path,
             [switch]$SkipAclHardening
         )
+
+        $assertOwned = {
+            param([string]$Folder)
+            $item = Get-Item -LiteralPath $Folder -Force -ErrorAction Stop
+            if ($item.LinkType -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                throw "Refusing to write reports into $Folder`: it is a link, so its contents would land wherever it points."
+            }
+            if ($IsWindows) {
+                $owner = (Get-Acl -LiteralPath $Folder).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                $owned = $owner -in @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-32-544')
+            }
+            else {
+                $owned = [string]$item.User -eq [System.Environment]::UserName
+            }
+            if (-not $owned) {
+                throw "Refusing to write reports into $Folder`: it is owned by another account, which could read them. Choose a folder this account owns."
+            }
+        }
 
         $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
         $missing = [System.Collections.Generic.List[string]]::new()
@@ -302,8 +339,12 @@ begin {
             $missing.Insert(0, $cursor)
             $cursor = Split-Path -Parent $cursor
         }
+        if ($missing.Count -eq 0 -and -not $SkipAclHardening) { & $assertOwned $full }
 
         foreach ($level in $missing) {
+            if (-not $SkipAclHardening -and (Test-Path -LiteralPath $level)) {
+                throw "Refusing to write reports into $level`: it appeared while this run was creating it, so another account may control it."
+            }
             if (-not $IsWindows -and -not $SkipAclHardening) {
                 # 0700 at creation, so there is no moment the folder is listable. The umask can
                 # only narrow it further.
@@ -312,7 +353,10 @@ begin {
             else {
                 New-Item -ItemType Directory -Path $level -Force | Out-Null
             }
-            if (-not $SkipAclHardening) { Protect-OutputFile -Path $level -Directory }
+            if (-not $SkipAclHardening) {
+                & $assertOwned $level
+                Protect-OutputFile -Path $level -Directory
+            }
         }
     }
 
@@ -327,7 +371,7 @@ begin {
         # the final name, which looks exactly like a complete one.
         #
         # So: create an empty temporary file beside the target, private from the moment it
-        # exists (0600 at creation where .NET can do that, then Protect-OutputFile), write into
+        # exists (0600 or an owner-only ACL at creation, then Protect-OutputFile), write into
         # it, and rename it over the target only once the write has finished. A rename within
         # one folder replaces the old file in one step and keeps the new file's permissions.
         param(
@@ -348,8 +392,15 @@ begin {
         New-ProtectedDirectory -Path $directory -SkipAclHardening:$SkipAclHardening
         $temp = Join-Path $directory ('.{0}.{1}.partial' -f [System.IO.Path]::GetFileName($target), [guid]::NewGuid().ToString('n'))
 
-        # Created 0600 rather than narrowed afterwards where the runtime allows it (.NET 7, so
-        # PowerShell 7.3+). Resolved by name so this still parses on an older PowerShell.
+        $currentSid = if ($IsWindows) { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+        $allowedSids = @($currentSid, 'S-1-5-32-544')
+
+        # Created already private rather than narrowed afterwards. On Linux and macOS that is
+        # mode 0600 at creation (.NET 7, so PowerShell 7.3+; resolved by name so this still
+        # parses on an older PowerShell). On Windows the file is created with an owner-only,
+        # non-inheriting ACL: created plainly it would inherit the folder's ACL for the moment
+        # before Protect-OutputFile ran, and anyone allowed by it could open a handle then and
+        # keep it while the report was written.
         $optionsType = 'System.IO.FileStreamOptions' -as [type]
         $modeType = 'System.IO.UnixFileMode' -as [type]
         if (-not $IsWindows -and -not $SkipAclHardening -and $optionsType -and $modeType -and $optionsType.GetProperty('UnixCreateMode')) {
@@ -359,8 +410,52 @@ begin {
             $options.UnixCreateMode = [Enum]::ToObject($modeType, 384)
             [System.IO.FileStream]::new($temp, $options).Dispose()
         }
+        elseif ($IsWindows -and -not $SkipAclHardening) {
+            $security = [System.Security.AccessControl.FileSecurity]::new()
+            $security.SetAccessRuleProtection($true, $false)
+            foreach ($sid in $allowedSids) {
+                $security.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+                        [System.Security.Principal.SecurityIdentifier]::new($sid),
+                        [System.Security.AccessControl.FileSystemRights]::FullControl,
+                        [System.Security.AccessControl.AccessControlType]::Allow))
+            }
+            [System.IO.FileSystemAclExtensions]::Create(
+                [System.IO.FileInfo]::new($temp), [System.IO.FileMode]::CreateNew,
+                [System.Security.AccessControl.FileSystemRights]::Write, [System.IO.FileShare]::None,
+                4096, [System.IO.FileOptions]::None, $security).Dispose()
+        }
         else {
             [System.IO.File]::Open($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write).Dispose()
+        }
+
+        # Checked before the write and again before the rename. The second check is for the
+        # Writer's window: another process with rights in the folder could swap the temporary
+        # file for a link or a file of its own, and the rename would then publish whatever that
+        # is under the report's name. So it must still be a plain file, owned by this account,
+        # and private.
+        $assertPrivate = {
+            param([string]$File)
+            $private = $false
+            try {
+                $item = Get-Item -LiteralPath $File -Force -ErrorAction Stop
+                $plain = -not $item.PSIsContainer -and -not $item.LinkType -and
+                    -not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+                if ($plain -and $IsWindows) {
+                    $acl = Get-Acl -LiteralPath $File
+                    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+                    $private = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -in $allowedSids -and
+                        $acl.AreAccessRulesProtected -and $rules.Count -gt 0 -and
+                        @($rules | Where-Object { $_.IdentityReference.Value -notin $allowedSids }).Count -eq 0
+                }
+                elseif ($plain -and $modeType) {
+                    $private = [string]$item.User -eq [System.Environment]::UserName -and
+                        [int]([System.IO.FileInfo]::new($File).UnixFileMode) -eq 384
+                }
+            }
+            catch { $private = $false }
+            if (-not $private) {
+                throw "Could not keep $TargetPath restricted to this account, so nothing was written to it. Write to a filesystem that supports permissions in a folder no other account can write to, run on PowerShell 7.3 or later on Linux and macOS, or pass -SkipAclHardening to accept the default permissions knowingly."
+            }
         }
 
         try {
@@ -371,28 +466,10 @@ begin {
             # keeps its permissions, and so does the rename below.
             if (-not $SkipAclHardening) {
                 Protect-OutputFile -Path $temp
-                $private = $false
-                try {
-                    if ($IsWindows) {
-                        $acl = Get-Acl -LiteralPath $temp
-                        $allowed = @(
-                            [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-                            'S-1-5-32-544'
-                        )
-                        $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-                        $private = $acl.AreAccessRulesProtected -and $rules.Count -gt 0 -and
-                            @($rules | Where-Object { $_.IdentityReference.Value -notin $allowed }).Count -eq 0
-                    }
-                    elseif ($modeType) {
-                        $private = [int]([System.IO.FileInfo]::new($temp).UnixFileMode) -eq 384
-                    }
-                }
-                catch { $private = $false }
-                if (-not $private) {
-                    throw "Could not restrict $TargetPath to this account, so nothing was written to it. Write to a filesystem that supports permissions, run on PowerShell 7.3 or later on Linux and macOS, or pass -SkipAclHardening to accept the default permissions knowingly."
-                }
+                & $assertPrivate $temp
             }
             & $Writer $temp
+            if (-not $SkipAclHardening) { & $assertPrivate $temp }
             # File.Move rather than Move-Item: Move-Item puts the file INSIDE a folder of that
             # name instead of failing, and overwrite:$true is a single rename on the same volume.
             [System.IO.File]::Move($temp, $target, $true)
@@ -467,12 +544,32 @@ end {
     # resumed sweep marks one tenant complete on the other's results. Two labels that
     # differ only in characters the sanitizer strips collide the same way, so the check is
     # on the sanitized form. Fail here, before any tenant is contacted.
+    #
+    # The folder name is fixed here, once, and carried on the target. A label that sanitizes
+    # away to nothing falls back to tenant_<position>, and that fallback joins the check:
+    # a tenant literally labelled "tenant_2" would otherwise share a folder with the second
+    # tenant's fallback. Fixing it here also keeps the fallback stable when -Resume drops
+    # finished tenants and the positions of the rest shift. The raw key is checked as well,
+    # because -Resume matches on it: two keys that both sanitize to nothing get distinct
+    # fallback folders but would still resume as one tenant.
     $labelOwners = @{}
+    $keyOwners = @{}
+    $position = 0
     foreach ($target in $targets) {
-        $safe = ConvertTo-SafeLabel -Label ([string]$target.Key)
-        if ([string]::IsNullOrWhiteSpace($safe)) { continue }
+        $position++
+        $rawKey = [string]$target.Key
+        if ($keyOwners.ContainsKey($rawKey)) {
+            throw ("Two tenants share the customer label '$(ConvertTo-ConsoleSafeText $rawKey)': $($keyOwners[$rawKey]) and $($target.TenantId). " +
+                'Labels name the output folder and drive -Resume matching, so duplicates overwrite one tenant with another. ' +
+                'Give each tenant a distinct CustomerName in the tenant list.')
+        }
+        $keyOwners[$rawKey] = [string]$target.TenantId
+
+        $safe = ConvertTo-SafeLabel -Label $rawKey
+        if ([string]::IsNullOrWhiteSpace($safe)) { $safe = "tenant_$position" }
+        $target | Add-Member -NotePropertyName FolderLabel -NotePropertyValue $safe -Force
         if ($labelOwners.ContainsKey($safe)) {
-            throw ("Two tenants share the customer label '$safe': $($labelOwners[$safe]) and $($target.TenantId). " +
+            throw ("Two tenants share the customer label '$(ConvertTo-ConsoleSafeText $safe)': $($labelOwners[$safe]) and $($target.TenantId). " +
                 'Labels name the output folder and drive -Resume matching, so duplicates overwrite one tenant with another. ' +
                 'Give each tenant a distinct CustomerName in the tenant list.')
         }
@@ -785,10 +882,8 @@ end {
     foreach ($target in $targets) {
         $index++
 
-        # A label that sanitizes away to nothing still needs a folder, and the run index
-        # makes that fallback unique where the label could not.
-        $safeLabel = ConvertTo-SafeLabel -Label ([string]$target.Key)
-        if ([string]::IsNullOrWhiteSpace($safeLabel)) { $safeLabel = "tenant_$index" }
+        # Fixed, and checked for collisions, before -Resume could reorder the list.
+        $safeLabel = [string]$target.FolderLabel
         $tenantDir = Join-Path $ReportRoot $safeLabel
         $csvPath = Join-Path $tenantDir "EntraSmsVoiceMigrationImpact_$runStamp.csv"
 
@@ -829,6 +924,7 @@ end {
         $jobs.Add([PSCustomObject]@{
             Index     = $index
             Label     = $target.Label
+            ConsoleLabel = ConvertTo-ConsoleSafeText ([string]$target.Label)
             TenantId  = $target.TenantId
             # Who a result row is about. Travels as one value so the four places that
             # write a row -- success and failure, sequential and parallel -- cannot drift.
@@ -843,7 +939,7 @@ end {
     if ($ThrottleLimit -le 1) {
         foreach ($job in $jobs) {
             $rowIdentity = $job.RowIdentity
-            Write-Host "`n[$($job.Index)/$($jobs.Count)] $($job.Label)" -ForegroundColor Magenta
+            Write-Host "`n[$($job.Index)/$($jobs.Count)] $(ConvertTo-ConsoleSafeText $job.Label)" -ForegroundColor Magenta
             $arguments = $job.Arguments
 
             try {
@@ -900,7 +996,7 @@ end {
                 $paramPath = Join-Path $handoff "$($job.Index).params.json"
                 $summaryPath = Join-Path $handoff "$($job.Index).summary.json"
 
-                Write-Host "[$($job.Index)/$($using:total)] starting $($job.Label)" -ForegroundColor Magenta
+                Write-Host "[$($job.Index)/$($using:total)] starting $($job.ConsoleLabel)" -ForegroundColor Magenta
 
                 try {
                     $job.Arguments | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $paramPath -Encoding utf8
@@ -936,7 +1032,7 @@ end {
                     }
 
                     $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
-                    Write-Host "[$($job.Index)/$($using:total)] done $($job.Label)" -ForegroundColor Green
+                    Write-Host "[$($job.Index)/$($using:total)] done $($job.ConsoleLabel)" -ForegroundColor Green
                     New-SweepResultRow @rowIdentity -Status 'Success' -Summary $summary
                 }
                 catch {
@@ -1038,7 +1134,7 @@ end {
     }
 
     Write-Host "`n===== CROSS-TENANT SWEEP SUMMARY =====" -ForegroundColor Magenta
-    $sorted | Format-Table Customer, Status, AssessmentConfidence, MigrationCandidates,
+    $sorted | Format-Table @{ Name = 'Customer'; Expression = { ConvertTo-ConsoleSafeText ([string]$_.Customer) } }, Status, AssessmentConfidence, MigrationCandidates,
         BlockedAtRetirement, Critical, High, Moderate -AutoSize | Out-Host
 
     # Through $readColumn, like the sort and the export: a carried-forward row carries only
@@ -1077,7 +1173,7 @@ end {
         foreach ($row in $lowerBound) {
             $state = & $readColumn $row 'PolicyMigrationState'
             $blocked = & $readColumn $row 'BlockedAtRetirement'
-            Write-Host "    - $(& $readColumn $row 'Customer') [$state] reported $blocked blocked at retirement" -ForegroundColor Yellow
+            Write-Host "    - $(ConvertTo-ConsoleSafeText (& $readColumn $row 'Customer')) [$state] reported $blocked blocked at retirement" -ForegroundColor Yellow
         }
         Write-Host 'Check each one by hand in Entra admin center > Protection > Multifactor authentication > Additional cloud-based MFA settings, and Password reset > Authentication methods.' -ForegroundColor Yellow
     }

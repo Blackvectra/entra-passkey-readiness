@@ -455,3 +455,40 @@ Describe 'New-ProtectedDirectory: the folders a run creates are owner-only' {
         }
     }
 }
+
+Describe 'Output hardening refuses links planted in the output path' -Skip:($IsWindows) {
+
+    # In a folder another account can write to, a symbolic link in place of a report folder
+    # or the temporary file would redirect the write somewhere that account can read, while
+    # every permission check on the path itself looked right. Both must stop the run.
+
+    BeforeAll {
+        . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name @('Protect-OutputFile', 'New-ProtectedDirectory', 'Write-ProtectedFile'))
+        $script:LinkRoot = Join-Path ([System.IO.Path]::GetTempPath()) "link-planted-$(New-Guid)"
+        New-Item -ItemType Directory -Path $script:LinkRoot | Out-Null
+        $script:Elsewhere = Join-Path $script:LinkRoot 'elsewhere'
+        New-Item -ItemType Directory -Path $script:Elsewhere | Out-Null
+    }
+
+    AfterAll { Remove-Item -LiteralPath $script:LinkRoot -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'refuses an existing report folder that is a link' {
+        $link = Join-Path $script:LinkRoot 'Contoso'
+        New-Item -ItemType SymbolicLink -Path $link -Target $script:Elsewhere | Out-Null
+        { New-ProtectedDirectory -Path $link } | Should -Throw
+    }
+
+    It 'refuses to publish when the temporary file is swapped for a link during the write' {
+        $target = Join-Path $script:LinkRoot 'out/report.csv'
+        $decoy = Join-Path $script:Elsewhere 'decoy.csv'
+        Set-Content -LiteralPath $decoy -Value 'decoy'
+        {
+            Write-ProtectedFile -TargetPath $target -Writer {
+                param([string]$Destination)
+                Remove-Item -LiteralPath $Destination -Force
+                New-Item -ItemType SymbolicLink -Path $Destination -Target $decoy | Out-Null
+            }
+        } | Should -Throw
+        Test-Path -LiteralPath $target | Should -BeFalse
+    }
+}

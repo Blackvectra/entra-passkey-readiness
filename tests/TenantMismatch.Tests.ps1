@@ -12,7 +12,7 @@
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
-    . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name @('Get-PropertyValue', 'Connect-AssessmentGraph'))
+    . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name @('Get-PropertyValue', 'ConvertTo-ConsoleSafeText', 'Connect-AssessmentGraph'))
 
     # Stand-ins for the SDK so Mock has commands to replace; it is not a test dependency.
     function Connect-MgGraph { param($TenantId, $ClientId, $CertificateThumbprint, $Scopes, [switch]$NoWelcome) $null = $PSBoundParameters }
