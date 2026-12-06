@@ -536,6 +536,16 @@ function Connect-AssessmentGraph {
     # Delegated: these are requested as scopes.
     # App-only: the same six must be granted as APPLICATION permissions on the app registration.
     $requiredScopes = @(
+        # Not narrowable to Policy.Read.AuthenticationMethod, with or without
+        # -SkipLegacyPerUserMfa. The authentication methods policy and the authentication
+        # strengths would be satisfied by that scope, but Microsoft documents
+        # Policy.Read.All as the only permission for listing Conditional Access policies:
+        #   https://learn.microsoft.com/graph/api/conditionalaccessroot-list-policies
+        # and as the least-privileged one for the per-user MFA state:
+        #   https://learn.microsoft.com/graph/api/authentication-get?view=graph-rest-beta
+        # Policy.Read.ConditionalAccess looks like the narrower fit and is not: it is
+        # documented for the applied-policy details inside sign-in logs, not for the policy
+        # list. Dropping this scope would leave MFA enforcement unassessed on every run.
         'Policy.Read.All'
         'AuditLog.Read.All'
         'User.Read.All'
