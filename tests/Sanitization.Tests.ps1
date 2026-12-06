@@ -237,3 +237,49 @@ Describe 'Every CSV the project writes uses the same guard' {
         (Get-Content -LiteralPath (Get-CompareScriptPath) -Raw) | Should -Match '\| Protect-CsvInjection \| Export-Csv'
     }
 }
+
+Describe 'ConvertTo-ConsoleSafeText' {
+    # Tenant-typed names reach the technician's console. A terminal escape or forged line
+    # break there fails silently: the verdict on screen is simply wrong. Each dangerous
+    # character must become a visible U+FFFD rather than vanish.
+
+    BeforeAll {
+        . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name 'ConvertTo-ConsoleSafeText')
+        $script:Bad = [string][char]0xFFFD
+    }
+
+    It 'replaces <Label>' -ForEach @(
+        @{ Label = 'an ESC sequence'; Char = [char]0x1B }
+        @{ Label = 'a newline'; Char = [char]0x0A }
+        @{ Label = 'a carriage return'; Char = [char]0x0D }
+        @{ Label = 'U+2028 line separator'; Char = [char]0x2028 }
+        @{ Label = 'U+2029 paragraph separator'; Char = [char]0x2029 }
+        @{ Label = 'a right-to-left override'; Char = [char]0x202E }
+        @{ Label = 'a right-to-left isolate'; Char = [char]0x2067 }
+        @{ Label = 'a right-to-left mark'; Char = [char]0x200F }
+    ) {
+        ConvertTo-ConsoleSafeText "Policy${Char}Name" | Should -BeExactly "Policy$($script:Bad)Name"
+    }
+
+    It 'leaves ordinary names, including non-Latin ones, untouched' {
+        $text = "Require MFA $([char]0x2013) Admins (M$([char]0x00FC)ller, $([char]0x6771)$([char]0x4EAC))"
+        ConvertTo-ConsoleSafeText $text | Should -BeExactly $text
+    }
+
+    It 'passes null and empty through' {
+        ConvertTo-ConsoleSafeText $null | Should -BeNullOrEmpty
+        ConvertTo-ConsoleSafeText '' | Should -BeExactly ''
+    }
+
+    It 'is the same function in the assessment and the sweep' {
+        $read = {
+            param($Path)
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+            $fn = @($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'ConvertTo-ConsoleSafeText' }, $true))
+            $fn.Count | Should -Be 1 -Because "$Path should define it once"
+            # The sweep's copy is indented inside its begin block; compare the text, not the margin.
+            ($fn[0].Extent.Text -split "`r?`n" | ForEach-Object { $_.Trim() }) -join "`n"
+        }
+        & $read (Get-SweepScriptPath) | Should -BeExactly (& $read (Get-AssessmentScriptPath))
+    }
+}

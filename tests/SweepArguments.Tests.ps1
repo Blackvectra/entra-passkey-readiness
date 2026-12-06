@@ -131,6 +131,28 @@ TenantId,CustomerName
         $message | Should -Match 'share the customer label'
     }
 
+    It 'refuses two labels that both sanitize to nothing' {
+        # Each would otherwise fall back to a positional folder name, so two different
+        # customers would be told apart only by their order in the list.
+        $message = Invoke-SweepWithList -Csv @'
+TenantId,CustomerName
+11111111-1111-1111-1111-111111111111,..
+22222222-2222-2222-2222-222222222222,..
+'@
+        $message | Should -Match 'share the customer label'
+    }
+
+    It 'refuses a literal label that collides with a positional fallback' {
+        # The fallback is computed before the check, so "tenant_2" typed by an operator and
+        # the fallback for an unnameable second row land on the same folder and are refused.
+        $message = Invoke-SweepWithList -Csv @'
+TenantId,CustomerName
+11111111-1111-1111-1111-111111111111,tenant_2
+22222222-2222-2222-2222-222222222222,..
+'@
+        $message | Should -Match 'share the customer label'
+    }
+
     It 'accepts distinct labels' {
         # Guards against the check rejecting every list: it must fail on the duplicate
         # rather than on the sign-in that follows, so the message has to be absent here.

@@ -133,7 +133,7 @@ Describe 'Connect-AssessmentGraph reuses a session only for the requested tenant
     # and filed the result under the requested customer's name.
 
     BeforeAll {
-        . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name @('Get-PropertyValue', 'Connect-AssessmentGraph'))
+        . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name @('Get-PropertyValue', 'ConvertTo-ConsoleSafeText', 'Connect-AssessmentGraph'))
         $script:IsAppOnly = $false
         $script:AllScopes = @('Policy.Read.All', 'AuditLog.Read.All', 'User.Read.All', 'GroupMember.Read.All',
             'RoleManagement.Read.Directory', 'PrivilegedEligibilitySchedule.Read.AzureADGroup')

@@ -134,11 +134,15 @@ Describe 'Get-ExecutiveSummary' {
 Describe 'New-HtmlReport' {
 
     BeforeAll {
-        $script:ReportPath = Join-Path ([System.IO.Path]::GetTempPath()) "report-test-$(New-Guid).html"
+        # A folder of the test's own, never the shared temp root: Write-ProtectedFile refuses
+        # a destination folder owned by another account, and /tmp is root's on a CI runner.
+        $script:ReportDir = Join-Path ([System.IO.Path]::GetTempPath()) "report-test-$(New-Guid)"
+        New-Item -ItemType Directory -Path $script:ReportDir | Out-Null
+        $script:ReportPath = Join-Path $script:ReportDir 'report.html'
     }
 
     AfterAll {
-        Remove-Item -LiteralPath $script:ReportPath -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:ReportDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     Context 'Security posture of the generated file' {

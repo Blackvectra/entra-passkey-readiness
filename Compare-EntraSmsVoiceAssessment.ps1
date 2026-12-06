@@ -257,10 +257,35 @@ function New-ProtectedDirectory {
     # by the operator (C:\Reports, a home directory) and changing its permissions would be
     # a surprise this tool has no business springing. -SkipAclHardening, as everywhere,
     # leaves permissions as the location gives them.
+    #
+    # Under a shared parent (/tmp, a team share) another account can win the race and create
+    # a level first, or plant a link where the folder should be. CreateDirectory succeeds
+    # quietly on an existing folder, so without the checks below the reports would land in a
+    # folder somebody else owns and can read. A level this call meant to create that already
+    # exists, a link, or a folder owned by another account (Administrators is accepted on
+    # Windows, where it owns folders an elevated operator creates) stops the run instead.
     param(
         [Parameter(Mandatory)][string]$Path,
         [switch]$SkipAclHardening
     )
+
+    $assertOwned = {
+        param([string]$Folder)
+        $item = Get-Item -LiteralPath $Folder -Force -ErrorAction Stop
+        if ($item.LinkType -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing to write reports into $Folder`: it is a link, so its contents would land wherever it points."
+        }
+        if ($IsWindows) {
+            $owner = (Get-Acl -LiteralPath $Folder).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+            $owned = $owner -in @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-32-544')
+        }
+        else {
+            $owned = [string]$item.User -eq [System.Environment]::UserName
+        }
+        if (-not $owned) {
+            throw "Refusing to write reports into $Folder`: it is owned by another account, which could read them. Choose a folder this account owns."
+        }
+    }
 
     $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $missing = [System.Collections.Generic.List[string]]::new()
@@ -269,8 +294,12 @@ function New-ProtectedDirectory {
         $missing.Insert(0, $cursor)
         $cursor = Split-Path -Parent $cursor
     }
+    if ($missing.Count -eq 0 -and -not $SkipAclHardening) { & $assertOwned $full }
 
     foreach ($level in $missing) {
+        if (-not $SkipAclHardening -and (Test-Path -LiteralPath $level)) {
+            throw "Refusing to write reports into $level`: it appeared while this run was creating it, so another account may control it."
+        }
         if (-not $IsWindows -and -not $SkipAclHardening) {
             # 0700 at creation, so there is no moment the folder is listable. The umask can
             # only narrow it further.
@@ -279,7 +308,10 @@ function New-ProtectedDirectory {
         else {
             New-Item -ItemType Directory -Path $level -Force | Out-Null
         }
-        if (-not $SkipAclHardening) { Protect-OutputFile -Path $level -Directory }
+        if (-not $SkipAclHardening) {
+            & $assertOwned $level
+            Protect-OutputFile -Path $level -Directory
+        }
     }
 }
 
@@ -294,7 +326,7 @@ function Write-ProtectedFile {
     # the final name, which looks exactly like a complete one.
     #
     # So: create an empty temporary file beside the target, private from the moment it
-    # exists (0600 at creation where .NET can do that, then Protect-OutputFile), write into
+    # exists (0600 or an owner-only ACL at creation, then Protect-OutputFile), write into
     # it, and rename it over the target only once the write has finished. A rename within
     # one folder replaces the old file in one step and keeps the new file's permissions.
     param(
@@ -315,8 +347,15 @@ function Write-ProtectedFile {
     New-ProtectedDirectory -Path $directory -SkipAclHardening:$SkipAclHardening
     $temp = Join-Path $directory ('.{0}.{1}.partial' -f [System.IO.Path]::GetFileName($target), [guid]::NewGuid().ToString('n'))
 
-    # Created 0600 rather than narrowed afterwards where the runtime allows it (.NET 7, so
-    # PowerShell 7.3+). Resolved by name so this still parses on an older PowerShell.
+    $currentSid = if ($IsWindows) { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    $allowedSids = @($currentSid, 'S-1-5-32-544')
+
+    # Created already private rather than narrowed afterwards. On Linux and macOS that is
+    # mode 0600 at creation (.NET 7, so PowerShell 7.3+; resolved by name so this still
+    # parses on an older PowerShell). On Windows the file is created with an owner-only,
+    # non-inheriting ACL: created plainly it would inherit the folder's ACL for the moment
+    # before Protect-OutputFile ran, and anyone allowed by it could open a handle then and
+    # keep it while the report was written.
     $optionsType = 'System.IO.FileStreamOptions' -as [type]
     $modeType = 'System.IO.UnixFileMode' -as [type]
     if (-not $IsWindows -and -not $SkipAclHardening -and $optionsType -and $modeType -and $optionsType.GetProperty('UnixCreateMode')) {
@@ -326,8 +365,52 @@ function Write-ProtectedFile {
         $options.UnixCreateMode = [Enum]::ToObject($modeType, 384)
         [System.IO.FileStream]::new($temp, $options).Dispose()
     }
+    elseif ($IsWindows -and -not $SkipAclHardening) {
+        $security = [System.Security.AccessControl.FileSecurity]::new()
+        $security.SetAccessRuleProtection($true, $false)
+        foreach ($sid in $allowedSids) {
+            $security.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+                    [System.Security.Principal.SecurityIdentifier]::new($sid),
+                    [System.Security.AccessControl.FileSystemRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow))
+        }
+        [System.IO.FileSystemAclExtensions]::Create(
+            [System.IO.FileInfo]::new($temp), [System.IO.FileMode]::CreateNew,
+            [System.Security.AccessControl.FileSystemRights]::Write, [System.IO.FileShare]::None,
+            4096, [System.IO.FileOptions]::None, $security).Dispose()
+    }
     else {
         [System.IO.File]::Open($temp, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write).Dispose()
+    }
+
+    # Checked before the write and again before the rename. The second check is for the
+    # Writer's window: another process with rights in the folder could swap the temporary
+    # file for a link or a file of its own, and the rename would then publish whatever that
+    # is under the report's name. So it must still be a plain file, owned by this account,
+    # and private.
+    $assertPrivate = {
+        param([string]$File)
+        $private = $false
+        try {
+            $item = Get-Item -LiteralPath $File -Force -ErrorAction Stop
+            $plain = -not $item.PSIsContainer -and -not $item.LinkType -and
+                -not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+            if ($plain -and $IsWindows) {
+                $acl = Get-Acl -LiteralPath $File
+                $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+                $private = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -in $allowedSids -and
+                    $acl.AreAccessRulesProtected -and $rules.Count -gt 0 -and
+                    @($rules | Where-Object { $_.IdentityReference.Value -notin $allowedSids }).Count -eq 0
+            }
+            elseif ($plain -and $modeType) {
+                $private = [string]$item.User -eq [System.Environment]::UserName -and
+                    [int]([System.IO.FileInfo]::new($File).UnixFileMode) -eq 384
+            }
+        }
+        catch { $private = $false }
+        if (-not $private) {
+            throw "Could not keep $TargetPath restricted to this account, so nothing was written to it. Write to a filesystem that supports permissions in a folder no other account can write to, run on PowerShell 7.3 or later on Linux and macOS, or pass -SkipAclHardening to accept the default permissions knowingly."
+        }
     }
 
     try {
@@ -338,28 +421,10 @@ function Write-ProtectedFile {
         # keeps its permissions, and so does the rename below.
         if (-not $SkipAclHardening) {
             Protect-OutputFile -Path $temp
-            $private = $false
-            try {
-                if ($IsWindows) {
-                    $acl = Get-Acl -LiteralPath $temp
-                    $allowed = @(
-                        [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-                        'S-1-5-32-544'
-                    )
-                    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
-                    $private = $acl.AreAccessRulesProtected -and $rules.Count -gt 0 -and
-                        @($rules | Where-Object { $_.IdentityReference.Value -notin $allowed }).Count -eq 0
-                }
-                elseif ($modeType) {
-                    $private = [int]([System.IO.FileInfo]::new($temp).UnixFileMode) -eq 384
-                }
-            }
-            catch { $private = $false }
-            if (-not $private) {
-                throw "Could not restrict $TargetPath to this account, so nothing was written to it. Write to a filesystem that supports permissions, run on PowerShell 7.3 or later on Linux and macOS, or pass -SkipAclHardening to accept the default permissions knowingly."
-            }
+            & $assertPrivate $temp
         }
         & $Writer $temp
+        if (-not $SkipAclHardening) { & $assertPrivate $temp }
         # File.Move rather than Move-Item: Move-Item puts the file INSIDE a folder of that
         # name instead of failing, and overwrite:$true is a single rename on the same volume.
         [System.IO.File]::Move($temp, $target, $true)
