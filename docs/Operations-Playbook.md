@@ -181,12 +181,12 @@ Work backwards from the two dates that matter.
 
 | Period | Frequency | Why |
 |---|---|---|
-| Now until 2026-09-01 | **Weekly** | The auto-enablement and nudge land on 1 September. Anything you fix before then is a help-desk ticket that never happens. |
+| Before 2026-09-01 (past) | **Weekly** | The auto-enablement and nudge began on 1 September. Anything fixed before then was a help-desk ticket that never happened. |
 | 2026-09-01 to 2026-12-01 | **Fortnightly** | Campaign is running; you are tracking completion, not discovering scope. |
 | 2026-12-01 to 2027-02-01 | **Weekly**, and daily on Critical | The remaining population is the hard tail: shared accounts, executives, people who snoozed the nudge fifty times. |
 | After 2027-02-01 | Monthly | New starters and re-enabled accounts still need catching. |
 
-The 1 September date is a rollout, not a switch. Microsoft describes it as phased, so the date it reaches a given tenant varies. Do not treat a quiet 2 September as evidence you were out of scope.
+The 1 September date is a rollout, not a switch. Microsoft describes it as phased, so the date it reaches a given tenant varies. A quiet 2 September was not evidence a tenant was out of scope.
 
 ---
 
