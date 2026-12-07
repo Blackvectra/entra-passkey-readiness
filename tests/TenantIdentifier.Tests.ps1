@@ -22,11 +22,11 @@ Describe 'Resolve-TenantIdentifier' {
 
     Context 'A sign-in name, which is what people actually type' {
 
-        It 'takes the domain from the UPN that failed against a real tenant' {
+        It 'takes the domain from a sign-in name' {
             # 3>$null rather than -WarningAction: this is a plain function, not an advanced
             # one, so it does not bind the common parameters. Redirecting the stream tests
             # what a caller actually observes.
-            (Resolve-TenantIdentifier -Value 'Administrator@ndaco.org' 3>$null) | Should -Be 'ndaco.org'
+            (Resolve-TenantIdentifier -Value 'admin@tailspin-example.com' 3>$null) | Should -Be 'tailspin-example.com'
         }
 
         It 'says what it did rather than silently reinterpreting the input' {
@@ -55,7 +55,7 @@ Describe 'Resolve-TenantIdentifier' {
     Context 'What the parameter is documented to take' {
 
         It 'passes a verified domain through untouched' {
-            Resolve-TenantIdentifier -Value 'ndaco.org' | Should -Be 'ndaco.org'
+            Resolve-TenantIdentifier -Value 'tailspin-example.com' | Should -Be 'tailspin-example.com'
             Resolve-TenantIdentifier -Value 'contoso.onmicrosoft.com' | Should -Be 'contoso.onmicrosoft.com'
         }
 
@@ -65,7 +65,7 @@ Describe 'Resolve-TenantIdentifier' {
         }
 
         It 'trims surrounding whitespace, which a copy-paste picks up' {
-            Resolve-TenantIdentifier -Value '  ndaco.org  ' | Should -Be 'ndaco.org'
+            Resolve-TenantIdentifier -Value '  tailspin-example.com  ' | Should -Be 'tailspin-example.com'
         }
 
         It 'returns nothing for no value, because omitting it is a supported way to run' {
@@ -86,7 +86,7 @@ Describe 'Resolve-TenantIdentifier' {
 
         It 'rejects a value that is neither a GUID nor a domain' {
             { Resolve-TenantIdentifier -Value 'my tenant' } | Should -Throw
-            { Resolve-TenantIdentifier -Value 'ndaco' } | Should -Throw
+            { Resolve-TenantIdentifier -Value 'tailspin-example' } | Should -Throw
         }
 
         It 'names the offending value and both accepted forms' {

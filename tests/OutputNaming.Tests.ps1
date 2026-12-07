@@ -42,10 +42,10 @@ Describe 'Get-DefaultOutputPath' {
     }
 
     It 'falls back to the sign-in domain when no customer name is given' {
-        $path = Get-DefaultOutputPath -Account 'administrator@ndaco.org' `
+        $path = Get-DefaultOutputPath -Account 'admin@tailspin-example.com' `
             -TenantGuid $script:Guid -BaseDirectory $script:Base -RunDate $script:Date
 
-        $path | Should -Be (Get-ExpectedPath 'ndaco.org')
+        $path | Should -Be (Get-ExpectedPath 'tailspin-example.com')
     }
 
     It 'falls back to a domain passed as -TenantId when the account has no domain to read' {
