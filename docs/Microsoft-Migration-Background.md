@@ -29,7 +29,7 @@ Organizations with a regulatory or operational requirement for phone-based deliv
 
 A temporary opt-out is available for the 2026-09-01 through 2027-02-01 changes, to allow time for telecom provider configuration or migration to other methods. **There is no opt-out for the 2027-02-01 enforcement,** and it applies to all tenants.
 
-To avoid the September auto-enablement entirely, users must be moved out of SMS and voice scope in the Authentication Methods Policy before that date.
+Avoiding the September auto-enablement entirely required moving users out of SMS and voice scope in the Authentication Methods Policy before that date. That date has passed; removing SMS and voice from scope now stops new users being brought in by it, but does not undo an enablement that already happened.
 
 ## The two populations
 

@@ -18,7 +18,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | Section | What it covers |
 |---|---|
 | [Overview](#overview) | The retirement timeline, and the two populations people conflate |
-| [Components](#components) | The five scripts and what each one is for |
+| [Components](#components) | The five scripts, the shared helper, and what each one is for |
 | [Prerequisites](#prerequisites) | Modules, roles, and Graph permissions |
 | [Installation](#installation) | Getting the scripts onto a workstation that will run them |
 | [Get started](#get-started) | The first run against one tenant |
@@ -152,7 +152,7 @@ Treat `Jan 28, 2027` as an artefact of Microsoft's analyzer rather than a publis
 | Network | Access to `graph.microsoft.com` |
 
 > [!IMPORTANT]
-> Run this as Global Reader or Security Reader, not Global Administrator. Nothing in the script needs a privileged role, and running it as one puts a privileged session on the workstation performing the assessment for no benefit.
+> Run this as Global Reader, not Global Administrator. Security Reader also works unless a group holds a directory role (see the Entra role row above). Nothing in the script needs a privileged role, and running it as one puts a privileged session on the workstation performing the assessment for no benefit.
 
 ### Delegated Graph permissions
 
@@ -176,7 +176,7 @@ If your tenant requires admin consent for delegated Graph scopes, have a Global 
 ## Installation
 
 ```powershell
-git clone https://github.com/<your-account>/entra-passkey-readiness.git
+git clone https://github.com/Blackvectra/entra-passkey-readiness.git
 cd entra-passkey-readiness
 
 # Only needed if downloaded as a zip rather than cloned
@@ -250,7 +250,7 @@ If step 5 shows a policy set at `MachinePolicy` or `UserPolicy` scope (Group Pol
 .\Get-EntraSmsVoiceMigrationImpact.ps1
 ```
 
-That is the whole thing. A browser opens, you sign in as Global Reader (Security Reader works unless a group holds a directory role — see [Prerequisites](#prerequisites)), and you get two spreadsheets in a folder named for the tenant:
+That is the whole thing. A browser opens, you sign in as Global Reader (Security Reader works unless a group holds a directory role — see [Prerequisites](#prerequisites)), and you get two spreadsheets in a folder named for the tenant (plus the two [no-passkey exports](#the-no-passkey-exports) when privilege discovery completes):
 
 ```
 reports\Contoso\Contoso_2026-08-18.csv
@@ -392,7 +392,7 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
-| `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The campaign candidate list](#the-no-passkey-exports). |
+| `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The no-passkey exports](#the-no-passkey-exports). |
 | `OldestReportRowUtc` | Age of the oldest registration-report row behind the figures |
 | `AssessmentTimeUtc` | When this tenant was actually assessed. Differs from the file's timestamp for rows `-Resume` carried forward. |
 | `ReportPath` | Where that tenant's per-user export was written |
@@ -490,7 +490,7 @@ When `-TenantId` is supplied as a GUID, the script verifies the established Grap
 
 ```powershell
 .\Get-EntraSmsVoiceMigrationImpact.ps1 -TenantId contoso.onmicrosoft.com `
-    -CustomerName "Contoso Manufacturing"
+    -CustomerName "Contoso Manufacturing" -HtmlReport
 ```
 
 `-HtmlReport` writes a self-contained HTML file beside the CSVs. Skip it unless you want something to hand a client directly; the spreadsheets carry the same findings. No CDN, no external assets, no JavaScript, so it survives being emailed, archived, or opened offline years later.
@@ -518,7 +518,7 @@ The action list is written on every run. It contains just the Critical, High, an
 - **The file you attach to a ticket you raised yourself.** Seven columns, in plain language rather than Graph's enum spellings, and no object IDs: `Priority`, `User`, `SignIn`, `LastSignIn`, `Has`, `Problem`, `DoThis`. `Has` reads `Phone + Authenticator` instead of `mobilePhone; microsoftAuthenticatorPush`. `Priority` sorts the queue: `1 - Lockout` (stops working 2027-02-01) ahead of `2 - Admin`, `3 - Migrate`, and `4 - Likely leaver` (stale or never signed in — check before chasing). Everything a technician needs to work the queue top-down, and none of the diagnostic columns that make the full export wide.
 - **The membership list** for the migration security group Microsoft's guidance tells you to create as step one, ready for bulk import on `SignIn` (the user's sign-in name/UPN).
 
-See [examples/Example-ActionList.csv](examples/Example-ActionList.csv). The [campaign candidate list](#the-no-passkey-exports) is written beside it on every run and answers a different question: not who needs work now, but who the registration campaign should target.
+See [examples/Example-ActionList.csv](examples/Example-ActionList.csv). The [SMS/voice no-passkey export](#the-no-passkey-exports) is written beside it whenever privilege discovery completes, and answers a different question: not who needs work now, but who the registration campaign should target.
 
 Producing the list is read-only. Creating and populating the group stays a deliberate manual action, because that is a write and this tool does not write.
 
@@ -526,7 +526,7 @@ Producing the list is read-only. Creating and populating the group stays a delib
 
 ### The no-passkey exports
 
-Two files, written on every run beside the assessment CSV:
+Two files, written beside the assessment CSV on every run where privilege discovery completes. If any role or PIM read is refused, neither is written and their summary counts are blank rather than zero:
 
 ```powershell
 .\Get-EntraSmsVoiceMigrationImpact.ps1 -CustomerName 'Contoso' -OutputPath C:\Reports\Contoso.csv
@@ -751,7 +751,7 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `Critical` / `High` / `Moderate` / `Low` | Risk-band counts across migration candidates |
 | `PasswordlessCapableInScope` | In-scope users who already have a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption across every enabled user, not just migration candidates. With `UsersMissingFromReport` they sum to `EnabledUsersAssessed`. See [Who has a passkey](#who-has-a-passkey). |
-| `CampaignCandidates` | Rows in the campaign candidate list: a phone method registered, no passkey, not excluded. Always equal to the row count of the file `CampaignCandidateListPath` names. See [The campaign candidate list](#the-no-passkey-exports). |
+| `CampaignCandidates` | Rows in `_SmsVoiceUsers_NoPasskey.csv`: a phone method registered, no passkey, not excluded. Always equal to the row count of the file `CampaignCandidateListPath` names. See [The no-passkey exports](#the-no-passkey-exports). |
 | `BlockedAtRetirement` | **Users stopped at sign-in on 2027-02-01.** A phone is their only method that satisfies MFA. The number to drive to zero. |
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
 | `UnrecognizedMethods` | Any registered method name this tool does not classify. Treated as not surviving, so affected users read as more exposed. |
@@ -1057,7 +1057,7 @@ The commands need `UserAuthenticationMethod.ReadWrite.All` and `Policy.ReadWrite
 | `...is not digitally signed. You cannot run this script on the current system.` | The repo was downloaded as a zip, so the files carry the Mark of the Web and the execution policy refuses them. Step-by-step fix in [Installation](#cannot-be-loaded--is-not-digitally-signed): `Get-ChildItem -Recurse \| Unblock-File`, then confirm the policy is `RemoteSigned`. |
 | `Microsoft.Graph.Authentication is required but is not installed.` | Run `Install-Module Microsoft.Graph.Authentication -Scope CurrentUser`. |
 | Sign-in succeeds but results are for the wrong tenant | A cached Graph session was reused. Run `Disconnect-MgGraph`, then re-run with an explicit `-TenantId`. |
-| `Insufficient privileges to complete the operation` on the reports endpoint | `AuditLog.Read.All` was not consented. Have an admin consent to all four delegated scopes. |
+| `Insufficient privileges to complete the operation` on the reports endpoint | `AuditLog.Read.All` was not consented. Have an admin consent to all six delegated scopes. |
 | `No enabled users were returned` | The signed-in account lacks `User.Read.All`, or is signed in to a tenant with no enabled users. |
 | Run is slow or intermittently errors on large tenants | Graph throttling. The script retries HTTP 429/503/504 with exponential backoff up to five attempts. Use `-Verbose` to confirm retries are happening rather than a hard failure. |
 | `UsersMissingFromReport` is unexpectedly high | Report latency, or recently created users. Re-run after 24 to 48 hours before acting on the delta. |
@@ -1076,7 +1076,7 @@ These are properties of the data sources, not defects. Read them before presenti
 - **Legacy per-user MFA is read from a beta endpoint.** Users enabled for SMS or voice through legacy per-user MFA service settings are in scope for the retirement, and that state has no Graph v1.0 equivalent — it exists only at `/beta/users/{id}/authentication/requirements`. Every run reads it, using the `Policy.Read.All` the script already requests. `-SkipLegacyPerUserMfa` opts out, and then `PerUserMfaState` reads `(not checked)` on every row and that exposure is unassessed.
 - **Conditional Access is not evaluated.** A user may be in AMP scope but never challenged, or may be blocked by a Conditional Access grant this script does not read. Policy scope is not the same as effective sign-in behavior, and it is not the same as MFA being enforced at all — see [docs/MFA-Enforcement.md](docs/MFA-Enforcement.md) for the ten common reasons a tenant with a Require-MFA policy is not actually requiring MFA.
 - **Guest and B2B readiness.** Guests are assessed, but passkey support for B2B and internal guest users is on a separate Microsoft timeline. Treat guest findings as requiring independent validation.
-- **Nested groups are resolved transitively; dynamic groups are point-in-time.** A dynamic group's membership can change between the assessment and September 1.
+- **Nested groups are resolved transitively; dynamic groups are point-in-time.** A dynamic group's membership can change between the assessment and the 2027-02-01 retirement.
 
 ---
 
