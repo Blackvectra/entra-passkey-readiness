@@ -168,6 +168,8 @@ Fixes from a pre-merge security review of the passkey exports. No new Graph call
 
 ### Changed
 
+- **CI pins every GitHub Action to a full commit SHA**, with the release it corresponds to as a trailing comment (`actions/checkout@3d3c42e… # v7.0.1`). The repository's Actions policy now requires it, so a tag reference fails the run at startup with no jobs. A tag can be moved to different code after it is reviewed; a SHA cannot. Dependabot still proposes bumps and updates the comment with the SHA.
+
 - The `-Title` example in `New-EntraSmsVoiceEstateReport.ps1` uses a fictional organization name.
 
 - **`README.md` documents the sweep summary CSV column by column, and the estate roll-up's parameters.** The sweep summary is the file the estate report reads and the one an operator opens in Excel, and its twenty-one columns were described only in prose. `New-EntraSmsVoiceEstateReport.ps1` had `-SummaryPath` and `-Title` undocumented, and its section still described two callout bands where there are now three. Found by cross-checking every script's parameter block and every output file's header against the README mechanically, rather than by reading it.
