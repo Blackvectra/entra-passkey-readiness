@@ -961,9 +961,15 @@ function Get-ConditionalAccessMfaReport {
     # This is a policy inventory, not a per-user applicability calculation -- resolving CA
     # assignments, conditions and exclusions is a different tool's job. The names and
     # states are enough to answer "does an enabled policy require MFA" without guessing.
-    $policies = Get-GraphCollection -Uri "$script:GraphBase/identity/conditionalAccess/policies"
+    #
+    # Takes the policy collection rather than reading it. The Execution section reads CA
+    # once and hands the same collection to every report built on it, so two reports can
+    # never describe two different reads -- or one succeed while the other failed.
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Policies
+    )
 
-    $findings = foreach ($policy in @($policies)) {
+    $findings = foreach ($policy in $Policies) {
         $grant = Get-PropertyValue $policy 'grantControls'
         if (-not $grant) { continue }
 
@@ -3556,11 +3562,15 @@ catch {
 }
 
 $caReadable = $true
+# The one read of Conditional Access. Every CA-derived report below is computed from this
+# collection, so $caReadable describes all of them at once.
+$caPolicies = @()
 $caMfaPolicies = @()
 try {
     # Same reason as the strengths read above: the call site's @() is what actually
     # protects against $null, not the one inside the function.
-    $caMfaPolicies = @(Get-ConditionalAccessMfaReport)
+    $caPolicies = @(Get-GraphCollection -Uri "$script:GraphBase/identity/conditionalAccess/policies")
+    $caMfaPolicies = @(Get-ConditionalAccessMfaReport -Policies $caPolicies)
 }
 catch {
     $caReadable = $false
