@@ -168,6 +168,8 @@ Fixes from a pre-merge security review of the passkey exports. No new Graph call
 
 ### Changed
 
+- **The assessment reads Conditional Access once and passes the collection to each report built on it.** `Get-ConditionalAccessMfaReport` now takes `-Policies` instead of calling Graph itself, so a second CA-derived report cannot describe a different read, or succeed where the first failed. No output changes: the samples regenerate byte-identical.
+
 - **CI pins every GitHub Action to a full commit SHA**, with the release it corresponds to as a trailing comment (`actions/checkout@3d3c42e… # v7.0.1`). The repository's Actions policy now requires it, so a tag reference fails the run at startup with no jobs. A tag can be moved to different code after it is reviewed; a SHA cannot. Dependabot still proposes bumps and updates the comment with the SHA.
 
 - The `-Title` example in `New-EntraSmsVoiceEstateReport.ps1` uses a fictional organization name.

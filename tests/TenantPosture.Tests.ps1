@@ -24,7 +24,6 @@ BeforeAll {
     # Mock Graph. Tests set these, then call the real functions against them.
     $script:MockPolicy = $null
     $script:MockStrengths = @()
-    $script:MockCaPolicies = @()
 
     function Invoke-GraphGet {
         param([string]$Uri)
@@ -35,7 +34,6 @@ BeforeAll {
     function Get-GraphCollection {
         param([string]$Uri)
         if ($Uri -match '/policies/authenticationStrengthPolicies') { return @($script:MockStrengths) }
-        if ($Uri -match '/identity/conditionalAccess/policies') { return @($script:MockCaPolicies) }
         throw "Unexpected Graph collection GET in test: $Uri"
     }
 
@@ -128,24 +126,33 @@ Describe 'Get-AuthenticationStrengthReport' {
 
 Describe 'Get-ConditionalAccessMfaReport' {
 
+    It 'reads nothing from Graph itself' {
+        # The Execution section reads CA once and hands every CA report the same
+        # collection. A report that fetched its own copy could disagree with the others,
+        # or succeed where the shared read failed. The Graph stub has no CA route, so any
+        # read here throws.
+        { Get-ConditionalAccessMfaReport -Policies @(New-CaPolicy -Name 'Require MFA' -BuiltIn @('mfa')) } |
+            Should -Not -Throw
+    }
+
     It 'keeps a policy requiring MFA and drops one that does not' {
-        $script:MockCaPolicies = @(
+        $policies = @(
             New-CaPolicy -Name 'Require MFA' -BuiltIn @('mfa')
             New-CaPolicy -Name 'Block legacy' -BuiltIn @('block')
         )
 
-        $findings = @(Get-ConditionalAccessMfaReport)
+        $findings = @(Get-ConditionalAccessMfaReport -Policies $policies)
         $findings.Count | Should -Be 1
         $findings[0].DisplayName | Should -Be 'Require MFA'
         $findings[0].State | Should -Be 'enabled'
     }
 
     It 'treats an authentication strength grant as requiring MFA' {
-        $script:MockCaPolicies = @(
+        $policies = @(
             New-CaPolicy -Name 'Strength grant' -Strength ([PSCustomObject]@{ id = 's-1'; displayName = 'Phone only' })
         )
 
-        $findings = @(Get-ConditionalAccessMfaReport)
+        $findings = @(Get-ConditionalAccessMfaReport -Policies $policies)
         $findings[0].AuthStrengthId | Should -Be 's-1'
         $findings[0].AuthStrengthName | Should -Be 'Phone only'
     }
@@ -153,24 +160,23 @@ Describe 'Get-ConditionalAccessMfaReport' {
     It 'keeps a report-only policy with its state visible, because it enforces nothing' {
         # The caller counts enforcement by state. Dropping report-only rows here would
         # hide the difference between "no policy" and "a policy nobody switched on".
-        $script:MockCaPolicies = @(New-CaPolicy -Name 'Pilot' -State 'enabledForReportingButNotEnforced' -BuiltIn @('mfa'))
+        $policies = @(New-CaPolicy -Name 'Pilot' -State 'enabledForReportingButNotEnforced' -BuiltIn @('mfa'))
 
-        $findings = @(Get-ConditionalAccessMfaReport)
+        $findings = @(Get-ConditionalAccessMfaReport -Policies $policies)
         $findings[0].State | Should -Be 'enabledForReportingButNotEnforced'
     }
 
     It 'survives a policy with no grant controls at all' {
         # Session-control-only policies carry grantControls = null.
-        $script:MockCaPolicies = @(
+        $policies = @(
             [PSCustomObject]@{ displayName = 'Session only'; state = 'enabled'; grantControls = $null }
             New-CaPolicy -Name 'Require MFA' -BuiltIn @('mfa')
         )
 
-        @(Get-ConditionalAccessMfaReport).Count | Should -Be 1
+        @(Get-ConditionalAccessMfaReport -Policies $policies).Count | Should -Be 1
     }
 
     It 'returns empty for a tenant with no CA policies' {
-        $script:MockCaPolicies = @()
-        @(Get-ConditionalAccessMfaReport).Count | Should -Be 0
+        @(Get-ConditionalAccessMfaReport -Policies @()).Count | Should -Be 0
     }
 }
