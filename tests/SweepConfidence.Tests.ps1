@@ -143,3 +143,38 @@ TenantId,CustomerName
         finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+
+Describe 'The security-info registration findings reach the estate view' {
+
+    BeforeAll {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Get-SweepScriptPath), [ref]$null, [ref]$null)
+        $assignment = $ast.FindAll({
+                $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $args[0].Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                $args[0].Left.VariablePath.UserPath -eq 'columns'
+            }, $true) | Select-Object -First 1
+        $script:SweepColumns = @([scriptblock]::Create($assignment.Right.Extent.Text).Invoke())
+    }
+
+    It 'carries <_> onto the row and into the written columns' -ForEach @(
+        'CaRegistrationBlockingEnabled', 'CaPhoneNotPasskeyStrengthEnabled'
+    ) {
+        # A field on the row but missing from $columns is written nowhere.
+        $summary = New-Summary
+        $summary | Add-Member -NotePropertyName $_ -NotePropertyValue 2
+        $row = New-SweepResultRow -Label 'Contoso' -TenantId 'contoso.org' -Status 'Success' -Summary $summary
+        $row.$_ | Should -Be 2
+        $script:SweepColumns | Should -Contain $_
+    }
+
+    It 'keeps an unread Conditional Access count unknown rather than zero' {
+        # $null on the summary means the CA read was refused; a 0 in the estate CSV would
+        # read as a tenant checked and found clear.
+        $summary = New-Summary
+        $summary | Add-Member -NotePropertyName 'CaRegistrationBlockingEnabled' -NotePropertyValue $null
+        $row = New-SweepResultRow -Label 'Contoso' -TenantId 'contoso.org' -Status 'Success' -Summary $summary
+        $row.CaRegistrationBlockingEnabled | Should -BeNullOrEmpty
+        $row.CaRegistrationBlockingEnabled | Should -Not -Be 0
+    }
+}

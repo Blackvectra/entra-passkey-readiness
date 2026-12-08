@@ -82,8 +82,9 @@ The per-user rows are most of the picture, but not all of it. A run also checks 
 | What each user has registered | ✅ Per-user, including guests |
 | Legacy per-user MFA (enabled/enforced) | ✅ Per-user, on every run |
 | Legacy MFA **service settings** page and legacy **SSPR methods** page | ⚠️ No API exists. The run reads the policy migration state instead: anything short of `migrationComplete` means both pages still apply, and the console prints the exact portal paths to check |
-| Authentication strengths permitting SMS/voice combinations | ✅ Named in the summary, with strengths that have *nothing else left* flagged as unsatisfiable |
+| Authentication strengths permitting SMS/voice combinations | ✅ Named in the summary, with strengths that have *nothing else left* flagged as unsatisfiable, and those that accept a phone but **not a passkey** flagged separately: [registering a passkey does not satisfy them](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-experience) |
 | Conditional Access MFA enforcement | ✅ Inventory by name and state — whether any enabled policy requires MFA at all, and whether one grants through a retiring strength. Assignments/exclusions are not evaluated |
+| Conditional Access on **Register security information** | ✅ Every policy on that user action, with its effect: blocks registration, blocks under named conditions, requires a grant, report-only or disabled. A policy blocking the page [suppresses the passkey registration nudge](https://learn.microsoft.com/entra/identity/authentication/how-to-mfa-registration-campaign#frequently-asked-questions) for the users it covers. Conditions are named, not evaluated, and the effect on the 2027-02-01 retirement prompt is not claimed |
 
 Out of scope by Microsoft's own definition: Azure AD B2C tenants (excluded from the retirement), Microsoft Entra External ID (separate retirement, announced later), and third-party MFA providers (unaffected unless the user is also enabled for Entra SMS/voice — which the per-user rows already catch).
 
@@ -393,6 +394,8 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
 | `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The no-passkey exports](#the-no-passkey-exports). |
+| `CaRegistrationBlockingEnabled` | Enabled Conditional Access policies that block the Register security information page, outright or under a condition. Above zero, some users on the no-passkey list may never be shown the nudge. Blank when CA could not be read. |
+| `CaPhoneNotPasskeyStrengthEnabled` | Enabled CA policies requiring a strength that accepts SMS/voice but not a passkey. Users they cover stay blocked after registering a passkey. Blank when CA or the strengths could not be read. |
 | `OldestReportRowUtc` | Age of the oldest registration-report row behind the figures |
 | `AssessmentTimeUtc` | When this tenant was actually assessed. Differs from the file's timestamp for rows `-Resume` carried forward. |
 | `ReportPath` | Where that tenant's per-user export was written |
