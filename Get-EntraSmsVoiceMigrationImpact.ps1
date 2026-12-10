@@ -1272,6 +1272,30 @@ function Get-PrivilegeReadHint {
     }
 }
 
+function Test-PimNotLicensed {
+    # Whether a failed PIM read is Graph saying the tenant has no PIM license, which is an
+    # answer rather than a gap. Observed live (2026-12): a tenant without Entra ID P2 or
+    # Governance answers roleEligibilityScheduleInstances with HTTP 400 and error code
+    # AadPremiumLicenseRequired instead of an empty list. Microsoft removes eligible Entra
+    # role assignments when that license lapses ("When a license expires for PIM",
+    # https://learn.microsoft.com/entra/fundamentals/licensing#microsoft-entra-privileged-identity-management),
+    # so such a tenant has nobody eligible to miss.
+    #
+    # Narrow on purpose: the status must be 400 AND the code must be that exact one. Any
+    # other failure stays a gap, because this function decides whether a targeting list is
+    # published. The SDK puts the response body in ErrorDetails.Message, not the exception.
+    param([Parameter(Mandatory)]$ErrorRecord)
+
+    $status = $null
+    $responseProperty = $ErrorRecord.Exception.PSObject.Properties['Response']
+    if ($responseProperty -and $responseProperty.Value) { $status = [int]$responseProperty.Value.StatusCode }
+    if ($status -ne 400) { return $false }
+
+    $detailText = ''
+    if ($ErrorRecord.ErrorDetails) { $detailText = [string]$ErrorRecord.ErrorDetails.Message }
+    return [bool]($detailText -match '"code"\s*:\s*"AadPremiumLicenseRequired"')
+}
+
 function Get-PrivilegedUserSet {
     # Which enabled users hold a Microsoft Entra directory role, and -- just as important --
     # whether that question was answered completely.
@@ -1405,10 +1429,10 @@ function Get-PrivilegedUserSet {
 
     # --- PIM eligibility. An empty collection is a real answer: a tenant with no Entra ID
     #     P2 or Governance license holds no eligible assignments at all, because Microsoft
-    #     removes them when the license lapses. An ERROR is not an answer, and is a gap --
-    #     including the case where a tenant without PIM rejects the endpoint outright rather
-    #     than returning an empty list, which is the one response shape here that has not
-    #     been confirmed against a live tenant.
+    #     removes them when the license lapses. Such a tenant was since seen to reject the
+    #     endpoint with 400 AadPremiumLicenseRequired rather than return an empty list, and
+    #     that one refusal is the same answer (Test-PimNotLicensed). Any other ERROR is a gap.
+    $pimLicensed = $true
     try {
         $eligible = Get-GraphCollection -Uri "$script:GraphBase/roleManagement/directory/roleEligibilityScheduleInstances?`$select=principalId,roleDefinitionId,startDateTime,endDateTime&`$top=999"
         foreach ($instance in $eligible) {
@@ -1429,7 +1453,8 @@ function Get-PrivilegedUserSet {
         }
     }
     catch {
-        $gaps.Add("PIM role eligibility could not be read: $(Get-PrivilegeReadHint -ErrorRecord $_)")
+        if (Test-PimNotLicensed -ErrorRecord $_) { $pimLicensed = $false }
+        else { $gaps.Add("PIM role eligibility could not be read: $(Get-PrivilegeReadHint -ErrorRecord $_)") }
     }
 
     # --- PIM for Groups. For every group found holding a role above, active or eligible:
@@ -1512,7 +1537,11 @@ function Get-PrivilegedUserSet {
         Gaps     = @($gaps)
         # Stated on every run, complete or not, because it changes what "nonprivileged"
         # means in a filename.
-        CoverageNote = 'Held back: directory roles held directly or through a group, active or PIM-eligible; PIM for Groups eligibility (member or owner) on any group holding a role; and, as a conservative campaign exclusion rather than a role assignment, standing owners of a group that holds an active or PIM-eligible role. Not covered: privilege outside Microsoft Entra directory roles, such as Azure RBAC and app roles.'
+        # False when Graph answered that the tenant has no PIM license. The note says so,
+        # because "no PIM-eligible roles" reads differently when PIM cannot be in use.
+        PimLicensed = $pimLicensed
+        CoverageNote = 'Held back: directory roles held directly or through a group, active or PIM-eligible; PIM for Groups eligibility (member or owner) on any group holding a role; and, as a conservative campaign exclusion rather than a role assignment, standing owners of a group that holds an active or PIM-eligible role. Not covered: privilege outside Microsoft Entra directory roles, such as Azure RBAC and app roles.' +
+            $(if (-not $pimLicensed) { ' This tenant is not licensed for PIM (Graph answered AadPremiumLicenseRequired), and Microsoft removes eligible role assignments when that license lapses, so no PIM-eligible role was there to hold back.' } else { '' })
     }
 }
 
@@ -2795,6 +2824,18 @@ $script:NoPasskeyCandidateColumns = @(
     'PhoneMethodsRegistered', 'OtherSurvivingMfaMethods', 'AllMethodsRegistered', 'UserId'
 )
 
+# The assessment CSV's and the action list's columns, for the same reason: a tenant where
+# nobody needs exporting or acting on -- the outcome this tool works toward -- otherwise got
+# a file holding only a byte-order mark, which opens as a blank sheet and reads as a failed
+# run. tests/Samples.Tests.ps1 holds both lists to the published samples.
+$script:AssessmentColumns = @(
+    'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'DisplayName', 'UserPrincipalName',
+    'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
+    'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
+    'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
+)
+$script:ActionListColumns = @('Priority', 'User', 'SignIn', 'LastSignIn', 'Has', 'Problem', 'DoThis')
+
 function Get-TicketNextStep {
     # The row already carries NextStep. Recomputing is the fallback for rows handed in
     # from an export that predates the column, so the ticket queue never silently loses
@@ -3712,6 +3753,10 @@ if (-not $privilegeSet.Complete) {
     Write-Warning 'Privileged-account discovery did not complete. The actionable no-passkey exports will be withheld rather than published with a population that cannot be vouched for:'
     foreach ($gap in $privilegeSet.Gaps) { Write-Warning "  $gap" }
 }
+if (-not $privilegeSet.PimLicensed) {
+    # Said where the read happens, because the same 400 used to stop the targeting lists.
+    Write-Host '  This tenant is not licensed for PIM (no Entra ID P2 or Governance), so it holds no PIM-eligible roles. Discovery continues on active role assignments.' -ForegroundColor Yellow
+}
 
 $passkeyScope = Get-MethodPolicyScope -Method fido2 -EnabledUserIndex $enabledUserIndex
 $authenticatorScope = Get-MethodPolicyScope -Method microsoftAuthenticator -EnabledUserIndex $enabledUserIndex
@@ -4135,9 +4180,9 @@ foreach ($stale in @($noPasskeyListPath, $campaignListPath, $groupImportPath)) {
 }
 
 if ($exportRows.Count -eq 0) {
-    Write-Warning 'No migration candidates were found. An empty CSV will be written for evidence retention.'
+    Write-Warning 'No migration candidates were found. A header-only CSV will be written for evidence retention.'
 }
-Export-AssessmentCsv -Data $exportRows -Path $OutputPath -SkipAclHardening:$SkipAclHardening
+Export-AssessmentCsv -Data $exportRows -Path $OutputPath -HeaderWhenEmpty $script:AssessmentColumns -SkipAclHardening:$SkipAclHardening
 
 # The registration report lags live directory state; the oldest row age is the honest
 # confidence marker for the whole assessment, so it is surfaced in the summary.
@@ -4334,7 +4379,7 @@ $actionListPath = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd(
 # every Graph call had already been paid for.
 $actionListRows = @(New-ActionList -Rows $rows)
 
-Export-AssessmentCsv -Data $actionListRows -Path $actionListPath -SkipAclHardening:$SkipAclHardening
+Export-AssessmentCsv -Data $actionListRows -Path $actionListPath -HeaderWhenEmpty $script:ActionListColumns -SkipAclHardening:$SkipAclHardening
 $summary | Add-Member -NotePropertyName ActionListPath -NotePropertyValue (Resolve-Path -LiteralPath $actionListPath).Path
 Write-Host "Action list ($($actionListRows.Count) users, attach this to a ticket): $actionListPath" -ForegroundColor Green
 

@@ -402,3 +402,19 @@ Describe 'Rows that have been through a CSV sort the same as rows that have not'
         }
     }
 }
+
+Describe 'The empty-file headers match the published schema' {
+    # A run with nobody to export writes these header lists instead of a bare byte-order
+    # mark. They are a second copy of each schema, so they are held to the samples, which
+    # come from the real row builders.
+    It 'has <Name> equal to the header of <Sample>' -ForEach @(
+        @{ Name = 'AssessmentColumns'; Sample = 'Example-MigrationImpact.csv' }
+        @{ Name = 'ActionListColumns'; Sample = 'Example-ActionList.csv' }
+    ) {
+        $examples = Join-Path (Split-Path -Parent $PSScriptRoot) 'examples'
+        $header = @(Get-Content -LiteralPath (Join-Path $examples $Sample) -TotalCount 1)[0].TrimStart([char]0xFEFF)
+        $published = @($header -split ',' | ForEach-Object { $_.Trim('"') })
+        $declared = Get-ScriptArrayVariable -Path (Get-AssessmentScriptPath) -Name $Name
+        ($declared -join ',') | Should -Be ($published -join ',')
+    }
+}

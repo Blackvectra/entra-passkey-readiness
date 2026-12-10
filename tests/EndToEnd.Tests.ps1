@@ -1267,6 +1267,82 @@ Describe 'A run where role discovery succeeds but the PIM for Groups read is ref
     }
 }
 
+Describe 'A run in a tenant without a PIM license' {
+
+    # Observed live (2026-12): a tenant without Entra ID P2 answers the PIM eligibility read
+    # with 400 AadPremiumLicenseRequired, the code in ErrorDetails rather than the exception.
+    # That is an answer -- Microsoft removes eligible role assignments when the license
+    # lapses -- so discovery completes and the targeting files, the import file among them,
+    # are written. Run end to end because the code has to survive Invoke-GraphGet's rethrow.
+
+    BeforeAll {
+        $pwshPath = if ($IsWindows) { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'pwsh' }
+        if (-not (Test-Path -LiteralPath $pwshPath)) { $pwshPath = 'pwsh' }
+
+        $script:NpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("e2e-nopim-" + [guid]::NewGuid())
+        $npModuleDir = Join-Path $script:NpRoot 'Modules/Microsoft.Graph.Authentication'
+        New-Item -ItemType Directory -Path $npModuleDir -Force | Out-Null
+        $script:NpOut = Join-Path $script:NpRoot 'out'
+        New-Item -ItemType Directory -Path $script:NpOut -Force | Out-Null
+
+        $stub = Get-Content -LiteralPath (Join-Path $script:ModuleDir 'Microsoft.Graph.Authentication.psm1') -Raw
+        $refuse = @'
+    if ($Uri -match '/roleManagement/directory/roleEligibilityScheduleInstances') {
+        $exception = [System.Exception]::new('Response status code does not indicate success: BadRequest (Bad Request).')
+        $exception | Add-Member -NotePropertyName Response -NotePropertyValue ([PSCustomObject]@{ StatusCode = 400 }) -Force
+        $record = [System.Management.Automation.ErrorRecord]::new($exception, 'GraphError', [System.Management.Automation.ErrorCategory]::InvalidResult, $null)
+        $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new("HTTP/2.0 400 Bad Request`n`n" + '{"error":{"code":"AadPremiumLicenseRequired","message":"The tenant needs to have Microsoft Entra ID P2 or Microsoft Entra ID Governance license."}}')
+        throw $record
+    }
+'@
+        $marker = "    if (`$Uri -match '/roleManagement/directory/roleEligibilityScheduleInstances') {"
+        $stub.IndexOf($marker) | Should -BeGreaterThan 0
+        $stub.Replace($marker, $refuse + $marker) | Set-Content -LiteralPath (Join-Path $npModuleDir 'Microsoft.Graph.Authentication.psm1')
+        Copy-Item -LiteralPath (Join-Path $script:ModuleDir 'Microsoft.Graph.Authentication.psd1') `
+            -Destination (Join-Path $npModuleDir 'Microsoft.Graph.Authentication.psd1')
+
+        $script:NpCsv = Join-Path $script:NpOut 'nopim.csv'
+        $script:NpSummaryPath = Join-Path $script:NpRoot 'summary.json'
+        $npStdOut = Join-Path $script:NpRoot 'stdout.txt'
+        $npStdErr = Join-Path $script:NpRoot 'stderr.txt'
+        $command = @"
+`$env:PSModulePath = '$(Join-Path $script:NpRoot 'Modules')' + [IO.Path]::PathSeparator + `$env:PSModulePath
+`$summary = & '$(Get-AssessmentScriptPath)' -TenantId 'fabrikam-example.com' ``
+    -OutputPath '$script:NpCsv' -SkipAclHardening
+`$summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath '$script:NpSummaryPath'
+"@
+        $process = Start-Process -FilePath $pwshPath -PassThru -Wait -NoNewWindow `
+            -RedirectStandardOutput $npStdOut -RedirectStandardError $npStdErr `
+            -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', $command)
+
+        $script:NpExit = $process.ExitCode
+        $script:NpStdOut = if (Test-Path $npStdOut) { Get-Content -LiteralPath $npStdOut -Raw } else { '' }
+        $script:NpStdErr = if (Test-Path $npStdErr) { Get-Content -LiteralPath $npStdErr -Raw } else { '' }
+        $script:NpSummary = if (Test-Path $script:NpSummaryPath) { Get-Content -LiteralPath $script:NpSummaryPath -Raw | ConvertFrom-Json } else { $null }
+    }
+
+    AfterAll { Remove-Item -LiteralPath $script:NpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'completes privilege discovery' {
+        $script:NpExit | Should -Be 0 -Because "the run failed: $script:NpStdErr"
+        $script:NpSummary.PrivilegeDiscoveryComplete | Should -BeTrue
+        $script:NpSummary.PrivilegeDiscoveryGaps | Should -BeNullOrEmpty
+    }
+
+    It 'writes the targeting files, the group-import file among them' {
+        (Join-Path $script:NpOut 'nopim_NoPasskey_Nonprivileged.csv') | Should -Exist
+        (Join-Path $script:NpOut 'nopim_SmsVoiceUsers_NoPasskey.csv') | Should -Exist
+        (Join-Path $script:NpOut 'nopim_CampaignGroup_Import.csv') | Should -Exist
+        $script:NpSummary.CampaignGroupImportCount | Should -Not -BeNullOrEmpty
+    }
+
+    It 'says the tenant is not licensed for PIM, on the console and in the summary' {
+        $script:NpSummary.PrivilegeCoverageNote | Should -Match 'not licensed for PIM'
+        $script:NpStdOut | Should -Match 'not licensed for PIM'
+        $script:NpStdOut | Should -Not -Match 'Privileged-account discovery did not complete'
+    }
+}
+
 Describe 'A run whose Conditional Access read is refused' {
 
     # A refused CA read must leave the registration and strength findings unknown, never
@@ -1593,6 +1669,13 @@ Describe 'A run where nobody needs action' {
     It 'still writes the action list file, empty, so the evidence trail is complete' {
         (Join-Path $script:OutDir 'clean_ActionList.csv') | Should -Exist
         $script:CleanStdOut | Should -Match 'Action list \(0 users'
+    }
+
+    It 'writes the empty action list with its header row, not a bare byte-order mark' {
+        # A bare BOM opens as a blank sheet and reads as a failed run. Seen on a live tenant
+        # with nobody to act on.
+        $firstLine = @(Get-Content -LiteralPath (Join-Path $script:OutDir 'clean_ActionList.csv') -TotalCount 1)[0]
+        $firstLine | Should -Be '"Priority","User","SignIn","LastSignIn","Has","Problem","DoThis"'
     }
 
     It 'keeps the excluded rows in the assessment CSV' {
