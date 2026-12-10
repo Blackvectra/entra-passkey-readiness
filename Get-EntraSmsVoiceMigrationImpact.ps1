@@ -1404,8 +1404,8 @@ function Get-PrivilegedUserSet {
     }
 
     # --- PIM eligibility. An empty collection is a real answer: a tenant with no Entra ID
-    #     P2 or Governance licence holds no eligible assignments at all, because Microsoft
-    #     removes them when the licence lapses. An ERROR is not an answer, and is a gap --
+    #     P2 or Governance license holds no eligible assignments at all, because Microsoft
+    #     removes them when the license lapses. An ERROR is not an answer, and is a gap --
     #     including the case where a tenant without PIM rejects the endpoint outright rather
     #     than returning an empty list, which is the one response shape here that has not
     #     been confirmed against a live tenant.
@@ -3641,7 +3641,11 @@ Write-Host 'Reading enabled users (members and guests)...' -ForegroundColor Cyan
 # A tenant without that licensing must still get an assessment, so the whole query falls
 # back to the plain one rather than failing. Losing the staleness column is a smaller loss
 # than losing the run, and every row then says so rather than reading as "signed in today".
-$userSelect = 'id,displayName,userPrincipalName,userType,accountEnabled'
+# assignedLicenses narrows the group-import file to people who hold a license: shared
+# mailboxes, room accounts and service identities are enabled users too, and a campaign
+# group that nudges them to register a passkey reaches nobody. Group-based licenses are
+# included in this property, so it reflects what the tenant actually assigns.
+$userSelect = 'id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses'
 $signInActivityAvailable = $true
 try {
     $users = Get-GraphCollection -Uri "$script:GraphBase/users?`$select=$userSelect,signInActivity&`$top=500"
@@ -3653,6 +3657,19 @@ catch {
     $users = Get-GraphCollection -Uri "$script:GraphBase/users?`$select=$userSelect&`$top=999"
 }
 $enabledUsers = @($users | Where-Object { (Get-PropertyValue $_ 'accountEnabled') -eq $true })
+
+# License state by user id, read once here and used only for the group-import file. Three
+# states, not two: an empty array is an answer (no license), an absent property is not --
+# Graph omits what it did not return, and an unknown state must never be read as licensed.
+$licenseStateById = @{}
+foreach ($user in $enabledUsers) {
+    $id = [string](Get-PropertyValue $user 'id')
+    if (-not $id) { continue }
+    $property = $user.PSObject.Properties['assignedLicenses']
+    $licenseStateById[$id] = if ($null -eq $property -or $null -eq $property.Value) { 'unknown' }
+    elseif (@($property.Value).Count -gt 0) { 'licensed' }
+    else { 'unlicensed' }
+}
 if ($enabledUsers.Count -eq 0) { throw 'No enabled users were returned. Verify the signed-in account has User.Read.All.' }
 
 # Everyone the filter removed, so the assessment's own arithmetic reconciles: directory
@@ -4104,8 +4121,9 @@ if ($outputDirectory) { New-ProtectedDirectory -Path $outputDirectory -SkipAclHa
 # before the first write, or the run stops here having written nothing.
 $campaignListPath = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.') + '_SmsVoiceUsers_NoPasskey.csv'
 $noPasskeyListPath = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.') + '_NoPasskey_Nonprivileged.csv'
+$groupImportPath = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.') + '_CampaignGroup_Import.csv'
 $removedStaleExports = [System.Collections.Generic.List[string]]::new()
-foreach ($stale in @($noPasskeyListPath, $campaignListPath)) {
+foreach ($stale in @($noPasskeyListPath, $campaignListPath, $groupImportPath)) {
     if (-not (Test-Path -LiteralPath $stale)) { continue }
     $removeError = ''
     try { Remove-Item -LiteralPath $stale -Force -ErrorAction Stop }
@@ -4392,6 +4410,34 @@ if ($privilegeSet.Complete) {
     $summary | Add-Member -NotePropertyName NoPasskeyListPath -NotePropertyValue (Resolve-Path -LiteralPath $noPasskeyListPath).Path
     $summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue $campaignOmitted.Count
     $summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue $noPasskeyOmitted.Count
+
+    # The group-import file: the no-passkey list above, cut to licensed users, in the shape
+    # Entra's own "Import members" template takes (one header line, one object ID per line).
+    # Cut from $noPasskeyRows, never rebuilt, so it inherits every hold-back that list has --
+    # privileged, excluded by pattern, passkey registered, no report row -- and can only be
+    # narrower. Object IDs rather than UPNs because a UPN can change between this run and the
+    # upload. The ID is checked to be GUID-shaped characters only, so nothing in this file
+    # can be read as a formula or a second column; Graph's ids always are.
+    $groupImportIds = [System.Collections.Generic.List[string]]::new()
+    $groupUnlicensed = 0
+    $groupLicenseUnknown = 0
+    foreach ($candidate in $noPasskeyRows) {
+        $id = [string](Get-PropertyValue $candidate 'UserId')
+        $state = if ($id -and $licenseStateById.ContainsKey($id)) { $licenseStateById[$id] } else { 'unknown' }
+        if ($state -eq 'licensed' -and $id -match '^[A-Za-z0-9-]+$') { $groupImportIds.Add($id) }
+        elseif ($state -eq 'unlicensed') { $groupUnlicensed++ }
+        else { $groupLicenseUnknown++ }
+    }
+    $groupImportLines = @('Member object ID or user principal name [memberObjectIdOrUpn] Required') + @($groupImportIds)
+    Write-ProtectedFile -TargetPath $groupImportPath -SkipAclHardening:$SkipAclHardening -Writer {
+        param($Destination)
+        # No byte-order mark: this file is uploaded to the admin center, not opened in Excel.
+        $groupImportLines | Set-Content -LiteralPath $Destination -Encoding utf8NoBOM
+    }
+    $summary | Add-Member -NotePropertyName CampaignGroupImportCount -NotePropertyValue $groupImportIds.Count
+    $summary | Add-Member -NotePropertyName CampaignGroupUnlicensedOmitted -NotePropertyValue $groupUnlicensed
+    $summary | Add-Member -NotePropertyName CampaignGroupLicenseUnknownOmitted -NotePropertyValue $groupLicenseUnknown
+    $summary | Add-Member -NotePropertyName CampaignGroupImportPath -NotePropertyValue (Resolve-Path -LiteralPath $groupImportPath).Path
 }
 else {
     # The documented failure policy, applied in one place: privilege discovery did not
@@ -4415,6 +4461,10 @@ else {
     $summary | Add-Member -NotePropertyName NoPasskeyListPath -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue $null
+    $summary | Add-Member -NotePropertyName CampaignGroupImportCount -NotePropertyValue $null
+    $summary | Add-Member -NotePropertyName CampaignGroupUnlicensedOmitted -NotePropertyValue $null
+    $summary | Add-Member -NotePropertyName CampaignGroupLicenseUnknownOmitted -NotePropertyValue $null
+    $summary | Add-Member -NotePropertyName CampaignGroupImportPath -NotePropertyValue $null
 }
 
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryComplete -NotePropertyValue $privilegeSet.Complete
@@ -4559,6 +4609,8 @@ else {
     Write-Host "Users without a passkey, nonprivileged ($($noPasskeyRows.Count)): $noPasskeyListPath" -ForegroundColor Green
     Write-Host "Of those, SMS/voice registered ($($campaignRows.Count)): $campaignListPath" -ForegroundColor Green
     Write-Host '  Registration, not usage: a row means a phone method is registered, not that the user signed in with it. Not a lockout list either -- check OtherSurvivingMfaMethods.' -ForegroundColor Cyan
+    Write-Host "Group import file, licensed users from the no-passkey list ($($summary.CampaignGroupImportCount)): $groupImportPath" -ForegroundColor Green
+    Write-Host "  Left off: $($summary.CampaignGroupUnlicensedOmitted) with no license, $($summary.CampaignGroupLicenseUnknownOmitted) whose license state could not be read. Upload as-is in the Entra admin center: Group > Members > Bulk operations > Import members." -ForegroundColor Cyan
     Write-Host '  Next: review the CSV, then create the security group, add the members and configure the registration campaign BY HAND. This tool makes no change to the tenant.' -ForegroundColor Cyan
 }
 

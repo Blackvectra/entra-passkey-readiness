@@ -532,18 +532,20 @@ Producing the list is read-only. Creating and populating the group stays a delib
 
 ### The no-passkey exports
 
-Two files, written beside the assessment CSV on every run where privilege discovery completes. If any role or PIM read is refused, neither is written and their summary counts are blank rather than zero:
+Three files, written beside the assessment CSV on every run where privilege discovery completes. If any role or PIM read is refused, none is written and their summary counts are blank rather than zero:
 
 ```powershell
 .\Get-EntraSmsVoiceMigrationImpact.ps1 -CustomerName 'Contoso' -OutputPath C:\Reports\Contoso.csv
 # -> C:\Reports\Contoso_NoPasskey_Nonprivileged.csv    known, enabled, in-scope nonprivileged users without a registered passkey
 # -> C:\Reports\Contoso_SmsVoiceUsers_NoPasskey.csv     the subset who also hold a phone method
+# -> C:\Reports\Contoso_CampaignGroup_Import.csv       the licensed users from the first file, ready to upload into a group
 ```
 
 | File | Answers |
 |---|---|
 | `_NoPasskey_Nonprivileged.csv` | **The actionable size of the passkey rollout.** Known, enabled, in-scope nonprivileged users without a registered passkey. It is **not** everyone without a passkey: users with unknown registration status (`UsersMissingFromReport`), privileged users (the omitted counts) and users excluded by `-ExcludeUpnPattern` are outside it, and each stays visible in the assessment CSV and the summary. |
 | `_SmsVoiceUsers_NoPasskey.csv` | **Who the registration campaign should target first.** The subset of the above who also hold a retiring SMS or voice method. |
+| `_CampaignGroup_Import.csv` | **The campaign group, ready to upload.** The licensed users from `_NoPasskey_Nonprivileged.csv`, as object IDs under the one header line Entra's [Import members](https://learn.microsoft.com/entra/identity/users/groups-bulk-import-members) template uses. Upload it as-is: Group > Members > Bulk operations > Import members. Users with no license (shared mailboxes, room and service accounts) are left off and counted in `CampaignGroupUnlicensedOmitted`; users whose license state Graph did not return are left off and counted in `CampaignGroupLicenseUnknownOmitted`. To leave out other users too, use `-ExcludeUpnPattern`, which removes them from all three files. |
 
 The second is a **strict subset** of the first. A user with no phone number and no passkey is in the first file and not the second, and still needs a passkey — so never read the SMS/voice file as the whole no-passkey population.
 
