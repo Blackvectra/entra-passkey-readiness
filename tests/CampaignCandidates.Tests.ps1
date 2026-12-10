@@ -498,3 +498,42 @@ Describe 'The campaign count travels with the file' {
             Should -Contain 'CampaignCandidates'
     }
 }
+
+Describe 'Get-UnlistedNoPasskeyRow' {
+    # Every enabled user without a passkey is either on a no-passkey list (kept or held
+    # back), excluded by pattern, or unknown (no report row). A live run had one user in
+    # none of those, and nothing on the console said so; this finds them for the warning.
+
+    BeforeAll {
+        . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name 'Get-UnlistedNoPasskeyRow')
+        $script:NoReportRowMarker = '(no row in registration report)'
+        function script:New-UlRow([string]$Id, [string]$Risk = 'Informational', [string]$All = 'email', [string]$Passkey = '') {
+            [PSCustomObject]@{ UserId = $Id; Risk = $Risk; AllMethodsRegistered = $All; PasskeyMethods = $Passkey }
+        }
+    }
+
+    It 'returns a user without a passkey who is on neither list' {
+        $rows = @((New-UlRow 'a'), (New-UlRow 'b'), (New-UlRow 'c'))
+        $listed = @([PSCustomObject]@{ UserId = 'a' }, [PSCustomObject]@{ UserId = 'b' })
+        @(Get-UnlistedNoPasskeyRow -Rows $rows -Listed $listed).UserId | Should -Be @('c')
+    }
+
+    It 'leaves out passkey holders, pattern-excluded users and users with no report row' {
+        $rows = @(
+            (New-UlRow 'pk' -Passkey 'passKeyDeviceBound' -All 'passKeyDeviceBound')
+            (New-UlRow 'ex' -Risk 'Excluded')
+            (New-UlRow 'nr' -All '(no row in registration report)')
+        )
+        @(Get-UnlistedNoPasskeyRow -Rows $rows -Listed @()) | Should -BeNullOrEmpty
+    }
+
+    It 'returns nothing when every user without a passkey is listed' {
+        $rows = @((New-UlRow 'a' -All ''), (New-UlRow 'b'))
+        $listed = @([PSCustomObject]@{ UserId = 'a' }, [PSCustomObject]@{ UserId = 'b' })
+        @(Get-UnlistedNoPasskeyRow -Rows $rows -Listed $listed) | Should -BeNullOrEmpty
+    }
+
+    It 'does not report a row with no UserId, which the selector holds back as not determined' {
+        @(Get-UnlistedNoPasskeyRow -Rows @(New-UlRow '') -Listed @([PSCustomObject]@{ UserId = '' })) | Should -BeNullOrEmpty
+    }
+}

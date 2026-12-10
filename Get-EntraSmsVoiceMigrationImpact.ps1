@@ -2017,7 +2017,9 @@ function New-HtmlReport {
     # An absent field on a summary from an older export must render as "not available",
     # never as 0: a zero here would read as a measured result rather than a missing one,
     # and this function is documented to render a summary that predates a column.
-    $notAvailableIfNull = { param($Value) if ($null -eq $Value -or $Value -eq '') { 'not available' } else { $Value } }
+    # The string test is on the string: 0 -eq '' is true in PowerShell, which once printed a
+    # measured zero as 'not available'.
+    $notAvailableIfNull = { param($Value) if ($null -eq $Value -or ($Value -is [string] -and $Value -eq '')) { 'not available' } else { $Value } }
 
     # The assessment time, not the moment this HTML was written. In a real run they are
     # seconds apart, so nothing changes there -- but the report is a statement about when
@@ -2757,6 +2759,32 @@ function New-ActionList {
             @{ Expression = 'AgeKey'; Ascending = $true }, `
             @{ Expression = 'User'; Ascending = $true } |
         Select-Object Priority, User, SignIn, LastSignIn, Has, Problem, DoThis)
+}
+
+function Get-UnlistedNoPasskeyRow {
+    # Enabled users counted in UsersWithoutPasskey who are on neither no-passkey list (kept or
+    # held back) and not excluded by pattern. By construction there are none. A selector bug
+    # once dropped users with nothing registered, and only the narrative's count check noticed,
+    # after the lists had gone out. So the run looks for them itself and says which fields
+    # decided, instead of leaving a gap to be noticed downstream.
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Listed
+    )
+
+    $listedIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Listed) { [void]$listedIds.Add([string](Get-PropertyValue $entry 'UserId')) }
+
+    foreach ($row in $Rows) {
+        if ([string](Get-PropertyValue $row 'PasskeyMethods')) { continue }
+        if ([string](Get-PropertyValue $row 'Risk') -eq 'Excluded') { continue }
+        if ([string](Get-PropertyValue $row 'AllMethodsRegistered') -eq $script:NoReportRowMarker) { continue }
+        # A row with no UserId is held back by the selector as '(not determined)'; it cannot
+        # be matched by ID and is already counted among the held-back users.
+        $id = [string](Get-PropertyValue $row 'UserId')
+        if ([string]::IsNullOrEmpty($id)) { continue }
+        if (-not $listedIds.Contains($id)) { $row }
+    }
 }
 
 function Get-NoPasskeyCandidate {
@@ -4537,6 +4565,17 @@ $noPasskeyRows = @($allNoPasskey | Where-Object { -not $_.PrivilegeSource })
 $noPasskeyOmitted = @($allNoPasskey | Where-Object { $_.PrivilegeSource })
 $campaignRows = @($allCampaign | Where-Object { -not $_.PrivilegeSource })
 $campaignOmitted = @($allCampaign | Where-Object { $_.PrivilegeSource })
+
+# Reconcile the list against UsersWithoutPasskey before anything is written. Field values
+# only -- no names -- so the warning can be pasted into a ticket or a bug report.
+foreach ($unlisted in @(Get-UnlistedNoPasskeyRow -Rows $rows -Listed $allNoPasskey)) {
+    $allValue = $unlisted.AllMethodsRegistered
+    $allType = if ($null -eq $allValue) { 'null' } else { $allValue.GetType().Name }
+    Write-Warning ("An enabled user without a passkey is on neither no-passkey list. UserId=$($unlisted.UserId); " +
+        "Risk=$($unlisted.Risk); UserType=$($unlisted.UserType); IsAdmin=$($unlisted.IsAdmin); " +
+        "AllMethodsRegistered=[$allValue] ($allType); PrivilegeSource=[$($unlisted.PrivilegeSource)]. " +
+        'This is a bug in the assessment: please report these fields.')
+}
 
 if ($privilegeSet.Complete) {
     Export-AssessmentCsv -Data @($noPasskeyRows | Select-Object $script:NoPasskeyCandidateColumns) `

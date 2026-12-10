@@ -370,6 +370,15 @@ Describe 'A default run against a stubbed tenant' {
         $script:StdErr | Should -Not -Match 'PropertyNotFound|CommandNotFound|Exception'
     }
 
+    It 'reconciles the no-passkey lists with the users without a passkey, and warns of no gap' {
+        # Kept + held back is every user without a passkey except the pattern-excluded. The
+        # run checks this itself and warns per unlisted user; a reconciling tenant prints none.
+        $listed = $script:Summary.NoPasskeyNonprivileged + $script:Summary.NoPasskeyPrivilegedOmitted
+        $listed | Should -BeLessOrEqual $script:Summary.UsersWithoutPasskey
+        $listed | Should -BeGreaterOrEqual ($script:Summary.UsersWithoutPasskey - $script:Summary.UsersExcludedByPattern)
+        "$script:StdOut$script:StdErr" | Should -Not -Match 'on neither no-passkey list'
+    }
+
     It 'writes the assessment CSV and the action list, and no HTML' {
         $script:CsvPath | Should -Exist
         (Join-Path $script:OutDir 'assessment_ActionList.csv') | Should -Exist
