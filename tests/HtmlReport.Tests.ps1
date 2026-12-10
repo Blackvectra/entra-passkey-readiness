@@ -213,6 +213,27 @@ Describe 'The report states what this run read about MFA enforcement' {
     }
 }
 
+Describe 'The passkey cards show a measured zero as zero' {
+    # A card blanked a 0 to 'not available' because PowerShell compares 0 -eq '' as true,
+    # so a tenant with nobody missing from the report read as one the tool could not assess.
+
+    It 'prints <_> as 0 when it is 0, and not available only when it is null' -ForEach @('UsersMissingFromReport', 'CampaignCandidates', 'UsersWithoutPasskey') {
+        $field = $_
+        foreach ($case in @(@{ Value = 0; Expect = '>0<' }, @{ Value = $null; Expect = '>not available<' })) {
+            $path = Join-Path ([System.IO.Path]::GetTempPath()) ("zero-" + [guid]::NewGuid() + '.html')
+            try {
+                New-HtmlReport -Summary (New-TestSummary @{ $field = $case.Value; UsersWithPasskey = 1 }) -Rows @() -Path $path -SkipAclHardening | Out-Null
+                $html = Get-Content -LiteralPath $path -Raw
+                $card = [regex]::Match($html, '<div class="n">([^<]*)</div><div class="l">' + [regex]::Escape(@{
+                            UsersMissingFromReport = 'Unknown status'; CampaignCandidates = 'SMS/voice, no passkey'; UsersWithoutPasskey = 'No passkey' }[$field]))
+                $card.Success | Should -BeTrue
+                ">$($card.Groups[1].Value)<" | Should -Be $case.Expect -Because "$field = $($case.Value)"
+            }
+            finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+
 Describe 'New-HtmlReport' {
 
     BeforeAll {
