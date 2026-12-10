@@ -461,8 +461,23 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
   registration nudge, so above zero means the campaign may not reach everyone.
 - CaPhoneNotPasskeyStrengthEnabled: enabled Conditional Access policies that require a sign-in
   strength a phone meets and a passkey does not. Registering a passkey does not satisfy them.
+- EnabledUsersAssessed: enabled user accounts. Enabled is not active: some have never signed in.
+- MigrationCandidates: users in scope of the SMS or voice policy, holding a phone method, or on
+  legacy per-user MFA. In scope is not the same as using a phone, so never say they all "use"
+  phone codes or "need to move".
+- CaMfaPoliciesEnabled: enabled Conditional Access policies that require MFA.
+  LegacyPerUserMfaInForce: users with the older per-user MFA setting on. When
+  CaMfaPoliciesEnabled is 0, MFA may not be required for most users at all, which matters more
+  than the retirement: lead the headline and the first action with it, and add the caveat
+  "Security defaults were not assessed" (they would also require MFA; this data cannot show them).
 
 Rules, all mandatory:
+- Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero. Without
+  such a policy it may be the only MFA those users have; the step is to require MFA with a
+  Conditional Access policy that covers them first, and only then retire per-user MFA.
+- When a flag shows a check did not complete, say it did not complete and what it withheld, and
+  never give a cause, a permission or a fix the data does not state.
+- Call user accounts enabled, never "active".
 - null means "not assessed". Never treat it as zero, and say it was not assessed if it matters.
 - Every number you use must appear in the data, and you say in plain words whom it counts.
   Never print a field name in the text; the page shows each action's field and figure itself.

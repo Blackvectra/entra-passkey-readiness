@@ -258,6 +258,27 @@ Describe 'New-NarrativeRequestBody' {
     It 'opts into the server-side refusal fallback' {
         $script:Body.fallbacks | Should -Be 'default'
     }
+
+    # Each rule below was added after a live draft got it wrong. The prompt cannot guarantee
+    # the model obeys; these pin that the rule is at least stated.
+    It 'tells the model a tenant with no Conditional Access MFA policy is the lead finding' {
+        $script:Body.system | Should -Match 'CaMfaPoliciesEnabled'
+        $script:Body.system | Should -Match 'Security defaults were not assessed'
+    }
+
+    It 'forbids advising that legacy per-user MFA be turned off without a Conditional Access policy in place' {
+        # On a tenant with no CA MFA policy, per-user MFA may be the only MFA anybody has.
+        $script:Body.system | Should -Match 'Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero'
+    }
+
+    It 'forbids inventing a cause for a check that did not complete' {
+        $script:Body.system | Should -Match 'never give a cause'
+    }
+
+    It 'names enabled accounts as enabled, not active, and scope as scope' {
+        $script:Body.system | Should -Match 'enabled, never "active"'
+        $script:Body.system | Should -Match 'MigrationCandidates'
+    }
 }
 
 Describe 'ConvertFrom-NarrativeResponse' {
