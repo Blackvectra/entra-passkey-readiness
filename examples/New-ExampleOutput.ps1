@@ -41,6 +41,7 @@ $examplesDir = $PSScriptRoot
         'Get-PasskeyMethodList'
         'Get-NoPasskeyCandidate'
         'ConvertTo-SafeHtml'
+        'Get-MfaEnforcementStatement'
         'Get-ExecutiveSummary'
         'New-HtmlReport'
         'Test-RowFlag'

@@ -958,6 +958,8 @@ This is the one script in the project that sends anything to a third party, and 
 
 **What comes back** is checked before it is used. A reply that was refused, cut off, or missing a field fails the run and writes nothing. Every next step must name the figure it acts on, and the page prints that figure from the tool's own numbers rather than from the model's prose. Everything the model wrote is HTML-encoded. The page opens with *AI-drafted from aggregate counts. Review before sending.*, because it is: the model knows only the counts, and the rules it is given (null is not assessed, registered is not used, no "ready" or "compliant") are instructions, not guarantees.
 
+**The counts are checked against each other first.** Several summary figures must agree by construction: the passkey split sums to the enabled users, the no-passkey list falls short of everyone without a passkey only by the pattern-excluded users, and the group-import file's licensed, unlicensed and unknown counts sum to that list. The script checks these in code before sending; a failure is a console warning and a row in a section at the top of the page marked *For the technician, not for the client*, where the model's own notes on anything that looks inconsistent also go. The model is told to keep failed figures out of the client text. Delete that section before the page goes to a client. The campaign step is sized by `CampaignGroupImportCount`, the licensed users the campaign reaches, with the unlicensed and unknown-license counts named beside it.
+
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `-InputObject` | object | pipeline | The assessment summary. Per-user rows from `-PassThru` can come along; they are ignored. |
