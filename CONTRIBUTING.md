@@ -29,6 +29,11 @@ requests, and `-SkipLegacyPerUserMfa` exists to opt out of the beta surface enti
 that is not Graph is a Tenant Profile sweep's tenant lookup: an anonymous GET of Entra ID's
 public OpenID configuration on `login.microsoftonline.com`, sending no credentials, to catch
 two Tenant Profiles that name one tenant differently. `-SkipTenantLookup` turns it off.
+The one exception is `Set-EntraPasskeyCampaign.ps1`, which creates a group, adds members and
+sets the registration campaign, only with `-Apply`, and previews otherwise
+([ADR 0003](docs/adr/0003-passkey-campaign-writes.md)). Its writes live in two functions that
+`tests/ReadOnlyGraph.Tests.ps1` names, and `tests/PasskeyCampaign.Tests.ps1` holds every call to
+them behind `ShouldProcess`. Do not add a write to it or anywhere else without a new ADR.
 If you have a change that needs a write,
 open an issue before writing code.
 

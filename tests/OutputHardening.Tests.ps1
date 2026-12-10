@@ -154,7 +154,8 @@ Describe 'Every script hardens its output the same way' {
     }
 
     It 'defines an identical <Helper> in <Name>' -TestCases @(
-        foreach ($s in 'Invoke-EntraSmsVoiceSweep', 'Compare-EntraSmsVoiceAssessment', 'New-EntraSmsVoiceEstateReport') {
+        foreach ($s in 'Invoke-EntraSmsVoiceSweep', 'Compare-EntraSmsVoiceAssessment', 'New-EntraSmsVoiceEstateReport',
+            'Get-EntraPasskeyCampaignAudience', 'Set-EntraPasskeyCampaign') {
             foreach ($h in 'New-ProtectedDirectory', 'Write-ProtectedFile') {
                 @{ Name = $s; Helper = $h; Path = Join-Path (Split-Path -Parent $PSScriptRoot) "$s.ps1" }
             }
@@ -238,7 +239,8 @@ Describe 'Write-ProtectedFile: no report is readable early or visible half-writt
 
     It 'is the only way <_> writes a report file' -ForEach @(
         'Get-EntraSmsVoiceMigrationImpact.ps1', 'Invoke-EntraSmsVoiceSweep.ps1',
-        'Compare-EntraSmsVoiceAssessment.ps1', 'New-EntraSmsVoiceEstateReport.ps1') {
+        'Compare-EntraSmsVoiceAssessment.ps1', 'New-EntraSmsVoiceEstateReport.ps1',
+        'Get-EntraPasskeyCampaignAudience.ps1', 'Set-EntraPasskeyCampaign.ps1') {
         # Every Export-Csv, Set-Content and Out-File writes to the temporary path a
         # Write-ProtectedFile writer is handed, so no new export can skip the private-first
         # write unnoticed. The sweep's per-job handoff files are the one exception: they
