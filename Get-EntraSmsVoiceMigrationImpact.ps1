@@ -4201,7 +4201,11 @@ $summary = [PSCustomObject][ordered]@{
     # strength read as a live lockout path -- the same mistake the green MFA line below was
     # already fixed for, one line up from it.
     CaPoliciesOnSmsVoiceStrength = if (-not $caReadable) { '(unreadable)' } else {
-        (@($caOnRetiringStrength | ForEach-Object { "$($_.DisplayName) [$($_.State)] via strength '$($_.AuthStrengthName)'" }) -join ' | ')
+        # A strength offered beside another control under "require one of" carries that control
+        # in the entry: the policy does not start failing anyone who can meet it instead.
+        (@($caOnRetiringStrength | ForEach-Object {
+                    "$($_.DisplayName) [$($_.State)] via strength '$($_.AuthStrengthName)'$(if (-not $_.StrengthIsMandatory -and $_.GrantAlternatives) { " or $($_.GrantAlternatives)" })"
+                }) -join ' | ')
     }
     # Strengths that accept a phone but no passkey, and the CA policies requiring them.
     # Needs both reads: either one missing makes the answer unknown, not empty.
@@ -4647,11 +4651,19 @@ if (-not $caReadable) {
 }
 else {
     if ($caOnRetiringStrength.Count -gt 0) {
-        $caStrengthEnabled = @($caOnRetiringStrength | Where-Object State -eq 'enabled')
+        # Same split as the passkey line further down: a strength the policy can be met without,
+        # under "require one of", is named apart rather than counted as a policy that starts
+        # failing users when the phone retires.
+        $caStrengthEnabled = @($caOnRetiringStrength | Where-Object { $_.State -eq 'enabled' -and $_.StrengthIsMandatory })
+        $caStrengthOptional = @($caOnRetiringStrength | Where-Object { $_.State -eq 'enabled' -and -not $_.StrengthIsMandatory })
         $caStrengthInert = @($caOnRetiringStrength | Where-Object State -ne 'enabled')
         if ($caStrengthEnabled.Count -gt 0) {
             $names = ConvertTo-ConsoleSafeText (@($caStrengthEnabled | ForEach-Object { "$($_.DisplayName) via strength '$($_.AuthStrengthName)'" }) -join ' | ')
             Write-Host "  Conditional Access: $($caStrengthEnabled.Count) enabled polic$(if ($caStrengthEnabled.Count -eq 1) { 'y grants' } else { 'ies grant' }) through an SMS/voice-permitting strength: $names." -ForegroundColor Yellow
+        }
+        if ($caStrengthOptional.Count -gt 0) {
+            $names = ConvertTo-ConsoleSafeText (@($caStrengthOptional | ForEach-Object { "$($_.DisplayName) via strength '$($_.AuthStrengthName)' or $($_.GrantAlternatives)" }) -join ' | ')
+            Write-Host "    $($caStrengthOptional.Count) more enabled polic$(if ($caStrengthOptional.Count -eq 1) { 'y offers' } else { 'ies offer' }) such a strength beside another control: $names. A user who meets the other control is not stopped by the retirement here." -ForegroundColor Cyan
         }
         if ($caStrengthInert.Count -gt 0) {
             $names = ConvertTo-ConsoleSafeText (@($caStrengthInert | ForEach-Object { "$($_.DisplayName) [$($_.State)] via strength '$($_.AuthStrengthName)'" }) -join ' | ')
