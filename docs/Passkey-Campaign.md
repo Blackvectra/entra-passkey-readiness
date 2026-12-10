@@ -58,10 +58,10 @@ Read the notes. The campaign is **one tenant-wide setting that targets one metho
 Same command plus `-Apply`. It signs in again with `Group.ReadWrite.All` and `Policy.ReadWrite.AuthenticationMethod` added, and asks you to confirm each change. Roles: Groups Administrator (or User Administrator) and Authentication Policy Administrator.
 
 1. Creates the group (cloud security group, assigned membership), or reuses it. An existing group that is dynamic, synced from AD, role-assignable or mail-enabled is refused.
-2. Adds the missing members in batches of 20. It never removes anyone; members not in the audience are listed in the plan.
+2. Adds the missing members in batches of 20. It never removes anyone; members not in the audience are listed in the plan. When an add fails, the group is read again before anyone is recorded as failed, because a timed-out add may have been applied and Graph refuses to add an existing member a second time.
 3. Patches the registration campaign, then reads it back and reports `CampaignVerified`.
 
-If the passkey policy blocks the nudge (for example it targets a specific group, not All users, so a brand-new group is not yet in scope), steps 1 and 2 run and step 3 is skipped with the reason. Add the group to the passkey policy with the profile you chose and rerun; every step is idempotent.
+If the passkey policy blocks the nudge (for example it targets a specific group, not All users, so a brand-new group is not yet in scope), steps 1 and 2 run and step 3 is skipped with the reason. Add the group to the passkey policy with the profile you chose and rerun; every step is idempotent. The same skip applies when the campaign's own exclude targets already hold the campaign group: exclusions override inclusions, so the nudge would reach nobody. The script keeps existing exclusions rather than removing one somebody added, so remove it in the portal and rerun.
 
 `<label>_<time>_CampaignChange.json` records what was done, including `CampaignBefore`: the previous campaign settings, which is what to restore in the portal (or PATCH back) to roll back.
 

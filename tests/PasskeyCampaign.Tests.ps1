@@ -74,6 +74,16 @@ Describe 'New-CampaignRegistrationEnforcement' {
         Test-CampaignApplied -Campaign $campaign -GroupId 'g' -BreakGlassIds @('u-bg', 'u-other') | Should -BeFalse
         Test-CampaignApplied -Campaign $campaign -GroupId 'other' -BreakGlassIds @() | Should -BeFalse
     }
+
+    It 'blocks, and does not count as applied, when the campaign group is also excluded (exclusions win)' {
+        $current = ConvertTo-TestObject @{ state = 'enabled'; includeTargets = @(); excludeTargets = @(@{ id = 'g-camp'; targetType = 'group' }) }
+        $plan = New-CampaignRegistrationEnforcement -CurrentCampaign $current -GroupId 'g-camp' -BreakGlassIds @()
+        @($plan.Blockers).Count | Should -Be 1
+        $plan.Blockers[0] | Should -Match 'exclusions override inclusions'
+        @($plan.Body.registrationEnforcement.authenticationMethodsRegistrationCampaign.excludeTargets.id) | Should -Be @('g-camp')
+        Test-CampaignApplied -Campaign (ConvertTo-TestObject $plan.Body.registrationEnforcement.authenticationMethodsRegistrationCampaign) -GroupId 'g-camp' -BreakGlassIds @() | Should -BeFalse
+        @((New-CampaignRegistrationEnforcement -CurrentCampaign $script:Current -GroupId 'g-camp' -BreakGlassIds @()).Blockers) | Should -BeNullOrEmpty
+    }
 }
 
 Describe 'Group membership planning' {
@@ -203,16 +213,27 @@ Describe 'Set-EntraPasskeyCampaign.ps1 against a stubbed tenant' {
         New-Item -ItemType Directory -Path $moduleDir -Force | Out-Null
 
         # The stub reads its tenant shape from environment variables so one module serves
-        # every scenario: STUB_GROUP_EXISTS, STUB_FIDO2_STATE. It logs every request and the
-        # scopes of every sign-in to STUB_LOG.
+        # every scenario: STUB_GROUP_EXISTS, STUB_FIDO2_STATE, STUB_CAMPAIGN_EXCLUDES_GROUP
+        # (the existing campaign excludes g-old) and STUB_MEMBER_TIMEOUT (the first member add
+        # is applied, then answered 504, as a gateway timeout can). Group membership is kept
+        # as state, and adding an existing member is answered 400, as Graph documents. It logs
+        # every request and the scopes of every sign-in to STUB_LOG.
         @'
 $script:Connected = $null
 $script:Campaign = [PSCustomObject]@{
     state = 'default'; snoozeDurationInDays = 1
     includeTargets = @([PSCustomObject]@{ id = 'all_users'; targetType = 'group'; targetedAuthenticationMethod = 'microsoftAuthenticator' })
-    excludeTargets = @()
+    excludeTargets = @(if ($env:STUB_CAMPAIGN_EXCLUDES_GROUP -eq '1') { [PSCustomObject]@{ id = 'g-old'; targetType = 'group' } })
 }
 $script:GroupCreated = $false
+$script:Members = @{ 'g-old' = [System.Collections.Generic.List[string]]@('aaaaaaaa-0000-4000-8000-000000000001'); 'g-new' = [System.Collections.Generic.List[string]]::new() }
+$script:TimedOut = $false
+function New-StubHttpError {
+    param([int]$Status, [string]$Message)
+    $exception = [System.Exception]::new($Message)
+    $exception | Add-Member -NotePropertyName Response -NotePropertyValue ([PSCustomObject]@{ StatusCode = $Status })
+    return $exception
+}
 function Connect-MgGraph {
     param([string[]]$Scopes, [string]$TenantId, [switch]$NoWelcome)
     $script:Connected = $Scopes
@@ -226,7 +247,19 @@ function Invoke-MgGraphRequest {
     param([string]$Method, [string]$Uri, [string]$Body, [string]$ContentType, [string]$OutputType)
     Add-Content -LiteralPath $env:STUB_LOG -Value "$Method $Uri $Body"
     if ($Method -eq 'POST' -and $Uri -match '/groups$') { $script:GroupCreated = $true; return [PSCustomObject]@{ id = 'g-new' } }
-    if ($Method -eq 'PATCH' -and $Uri -match '/groups/') { return $null }
+    if ($Method -eq 'PATCH' -and $Uri -match '/groups/([^/?]+)$') {
+        $members = $script:Members[$Matches[1]]
+        $ids = @(($Body | ConvertFrom-Json).'members@odata.bind' | ForEach-Object { ($_ -split '/')[-1].ToLowerInvariant() })
+        if (@($ids | Where-Object { $members.Contains($_) }).Count -gt 0) {
+            throw (New-StubHttpError -Status 400 -Message 'One or more added object references already exist for the following modified properties: members.')
+        }
+        foreach ($id in $ids) { $members.Add($id) }
+        if ($env:STUB_MEMBER_TIMEOUT -eq '1' -and -not $script:TimedOut) {
+            $script:TimedOut = $true
+            throw (New-StubHttpError -Status 504 -Message 'Gateway Timeout')
+        }
+        return $null
+    }
     if ($Method -eq 'PATCH' -and $Uri -match '/authenticationMethodsPolicy$') {
         $script:Campaign = ($Body | ConvertFrom-Json).registrationEnforcement.authenticationMethodsRegistrationCampaign
         return $null
@@ -237,7 +270,10 @@ function Invoke-MgGraphRequest {
         if ($env:STUB_GROUP_EXISTS -eq '1') { return [PSCustomObject]@{ value = @([PSCustomObject]@{ id = 'g-old'; displayName = 'Passkey Registration Campaign'; securityEnabled = $true; mailEnabled = $false }) } }
         return [PSCustomObject]@{ value = @() }
     }
-    if ($Uri -match '/groups/g-old/members') { return [PSCustomObject]@{ value = @([PSCustomObject]@{ id = 'AAAAAAAA-0000-4000-8000-000000000001' }) } }
+    if ($Uri -match '/groups/([^/?]+)/members') {
+        # Upper case on purpose: the script must compare IDs without regard to case.
+        return [PSCustomObject]@{ value = @($script:Members[$Matches[1]] | ForEach-Object { [PSCustomObject]@{ id = $_.ToUpperInvariant() } }) }
+    }
     if ($Uri -match '/authenticationMethodConfigurations/fido2') {
         return [PSCustomObject]@{
             state = $env:STUB_FIDO2_STATE; isSelfServiceRegistrationAllowed = $true; excludeTargets = @()
@@ -288,6 +324,8 @@ $envLines
 
         $script:Preview = Invoke-CampaignRun -Name 'preview' -Arguments '' -Environment @{ STUB_GROUP_EXISTS = '1'; STUB_FIDO2_STATE = 'enabled' }
         $script:Applied = Invoke-CampaignRun -Name 'apply' -Arguments '-Apply -Confirm:$false' -Environment @{ STUB_GROUP_EXISTS = '0'; STUB_FIDO2_STATE = 'enabled' }
+        $script:Excluded = Invoke-CampaignRun -Name 'excluded' -Arguments '-Apply -Confirm:$false' -Environment @{ STUB_GROUP_EXISTS = '1'; STUB_FIDO2_STATE = 'enabled'; STUB_CAMPAIGN_EXCLUDES_GROUP = '1' }
+        $script:Timeout = Invoke-CampaignRun -Name 'timeout' -Arguments '-Apply -Confirm:$false' -Environment @{ STUB_GROUP_EXISTS = '0'; STUB_FIDO2_STATE = 'enabled'; STUB_MEMBER_TIMEOUT = '1' }
         $script:Blocked = Invoke-CampaignRun -Name 'blocked' -Arguments '-Apply -Confirm:$false' -Environment @{ STUB_GROUP_EXISTS = '1'; STUB_FIDO2_STATE = 'disabled' }
 
         $script:BadAudience = Join-Path $script:Root 'bad-audience.csv'
@@ -354,6 +392,24 @@ $envLines
             @($script:Blocked.Log | Where-Object { $_ -match '^PATCH .*/authenticationMethodsPolicy' }) | Should -BeNullOrEmpty
             @($script:Blocked.Log | Where-Object { $_ -match '^PATCH .*/groups/g-old' }).Count | Should -Be 1
             ($script:Blocked.Change.Skipped -join ' ') | Should -Match 'not enabled'
+        }
+    }
+
+    Context '-Apply when the campaign already excludes the campaign group' {
+        It 'leaves the campaign alone and names the exclusion as the blocker' {
+            $script:Excluded.ExitCode | Should -Be 0 -Because $script:Excluded.StdErr
+            @($script:Excluded.Log | Where-Object { $_ -match '^PATCH .*/authenticationMethodsPolicy' }) | Should -BeNullOrEmpty
+            ($script:Excluded.Change.Skipped -join ' ') | Should -Match 'exclude targets'
+            $script:Excluded.Change.CampaignVerified | Should -BeFalse
+        }
+    }
+
+    Context '-Apply when a member add times out after Graph applied it' {
+        It 'records both members as added, none as failed, by re-reading the group' {
+            $script:Timeout.ExitCode | Should -Be 0 -Because $script:Timeout.StdErr
+            @($script:Timeout.Change.MembersFailed) | Should -BeNullOrEmpty
+            @($script:Timeout.Change.MembersAdded | Sort-Object) | Should -Be @('aaaaaaaa-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000002')
+            @($script:Timeout.Log | Where-Object { $_ -match '^GET .*/groups/g-new/members' }).Count | Should -BeGreaterThan 0
         }
     }
 

@@ -324,6 +324,7 @@ function New-CampaignRegistrationEnforcement {
     )
 
     $notes = [System.Collections.Generic.List[string]]::new()
+    $blockers = [System.Collections.Generic.List[string]]::new()
     $include = [System.Collections.Generic.List[object]]::new()
     $exclude = [System.Collections.Generic.List[object]]::new()
 
@@ -357,6 +358,12 @@ function New-CampaignRegistrationEnforcement {
         $id = [string](Get-PropertyValue $target 'id')
         if (-not $id -or -not $excludedIds.Add($id)) { continue }
         $exclude.Add([ordered]@{ id = $id; targetType = [string](Get-PropertyValue $target 'targetType') })
+        # Exclusions override inclusions in the campaign, so an excluded campaign group would
+        # be included and nudged nobody. Existing excludes are never dropped silently (someone
+        # put it there), so this is a blocker for a person to resolve, not a fix to apply.
+        if ($id -eq $GroupId) {
+            $blockers.Add("The campaign group $GroupId is in the registration campaign's exclude targets, and exclusions override inclusions, so none of its members would be nudged. Remove that exclusion in Entra ID > Authentication methods > Registration campaign if it is no longer wanted, then rerun.")
+        }
     }
     foreach ($id in $BreakGlassIds) {
         if ($excludedIds.Add($id)) { $exclude.Add([ordered]@{ id = $id; targetType = 'user' }) }
@@ -379,8 +386,21 @@ function New-CampaignRegistrationEnforcement {
                 }
             }
         }
-        Notes = @($notes)
+        Notes    = @($notes)
+        Blockers = @($blockers)
     }
+}
+
+function Get-GroupMemberIdSet {
+    # Direct members' IDs, lower-cased to match the audience. Read before planning and again
+    # to settle an ambiguous add, so the record says what the group holds, not what was sent.
+    param([Parameter(Mandatory)][string]$GroupId)
+    $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($member in @(Get-GraphCollection -Uri "$script:GraphBase/groups/$([uri]::EscapeDataString($GroupId))/members?`$select=id&`$top=999")) {
+        $id = [string](Get-PropertyValue $member 'id')
+        if ($id) { $null = $set.Add($id.ToLowerInvariant()) }
+    }
+    return , $set
 }
 
 function Test-CampaignApplied {
@@ -395,6 +415,8 @@ function Test-CampaignApplied {
             $_ -and [string](Get-PropertyValue $_ 'id') -eq $GroupId -and [string](Get-PropertyValue $_ 'targetedAuthenticationMethod') -eq 'fido2'
         }).Count -gt 0
     $excludedIds = @(Get-PropertyValue $Campaign 'excludeTargets' | Where-Object { $_ } | ForEach-Object { [string](Get-PropertyValue $_ 'id') })
+    # An included group that is also excluded is nudged nobody: exclusions win.
+    if ($GroupId -in $excludedIds) { return $false }
     $breakGlassExcluded = @($BreakGlassIds | Where-Object { $_ -notin $excludedIds }).Count -eq 0
     return ($hasGroup -and $breakGlassExcluded)
 }
@@ -458,9 +480,10 @@ function Invoke-GraphPost {
 }
 
 function Invoke-GraphPatch {
-    # A write, guarded like Invoke-GraphPost. PATCH is idempotent for both uses here (adding
-    # existing members succeeds; the policy body is a full replacement), so transient
-    # server errors are retried too. -RetryNotFound covers Graph's documented replication
+    # A write, guarded like Invoke-GraphPost. Transient server errors are retried. The policy
+    # body is a full replacement, so a repeat is harmless; a member add is not idempotent
+    # (Graph answers 400 for an existing member), so the caller re-reads membership after a
+    # failure rather than trusting the error. -RetryNotFound covers Graph's documented replication
     # delay right after a group is created ("The source resource object ... don't exist").
     param(
         [Parameter(Mandatory)][string]$Uri,
@@ -931,8 +954,8 @@ $currentMemberIds = @()
 if ($group) {
     $problems = @(Test-CampaignGroupUsable -Group $group)
     if ($problems.Count -gt 0) { throw "Group '$(ConvertTo-ConsoleSafeText ([string](Get-PropertyValue $group 'displayName')))' cannot be used: $($problems -join '; '). Nothing was changed." }
-    $currentMemberIds = @(Get-GraphCollection -Uri "$script:GraphBase/groups/$([uri]::EscapeDataString([string]$group.id))/members?`$select=id&`$top=999" |
-            ForEach-Object { ([string](Get-PropertyValue $_ 'id')).ToLowerInvariant() })
+    $currentMemberSet = Get-GroupMemberIdSet -GroupId ([string]$group.id)
+    $currentMemberIds = @($currentMemberSet)
 }
 $memberPlan = Get-CampaignMemberPlan -AudienceIds $audienceIds -CurrentMemberIds $currentMemberIds -BreakGlassIds @($breakGlassIds)
 
@@ -978,10 +1001,11 @@ foreach ($passkeyProfile in $readiness.Profiles) {
         $(if ($passkeyProfile.AppliesToCampaignGroup) { '  <- applies to the campaign group' } else { '' }))
 }
 foreach ($warning in $readiness.Warnings) { Write-Warning $warning }
-foreach ($blocker in $readiness.Blockers) { Write-Host "  BLOCKER: $blocker" -ForegroundColor Red }
+$campaignBlockers = @(@($readiness.Blockers) + @($campaignPlan.Blockers) | Where-Object { $_ })
+foreach ($blocker in $campaignBlockers) { Write-Host "  BLOCKER: $blocker" -ForegroundColor Red }
 # A new group cannot be named in the FIDO2 policy before it exists; with an All users
 # policy that does not matter, otherwise step 3 waits for the rerun.
-$campaignBlocked = $readiness.Blockers.Count -gt 0
+$campaignBlocked = $campaignBlockers.Count -gt 0
 if ($campaignBlocked) {
     Write-Host '  Step 3 will be skipped until the blockers are fixed. Steps 1 and 2 still run, and a rerun picks up where this stops.' -ForegroundColor Yellow
 }
@@ -1014,7 +1038,7 @@ Write-Host "Plan saved: $planPath"
 
 if (-not $Apply) {
     Write-Host 'Preview only. Rerun with -Apply to make these changes.' -ForegroundColor Cyan
-    return [PSCustomObject]@{ Mode = 'Preview'; PlanPath = $planPath; MembersToAdd = $memberPlan.ToAdd.Count; CampaignStepBlocked = $campaignBlocked; Blockers = $readiness.Blockers }
+    return [PSCustomObject]@{ Mode = 'Preview'; PlanPath = $planPath; MembersToAdd = $memberPlan.ToAdd.Count; CampaignStepBlocked = $campaignBlocked; Blockers = $campaignBlockers }
 }
 
 # ---------------------------------------------------------------------------
@@ -1070,13 +1094,27 @@ try {
             }
             catch {
                 # One bad ID fails the whole batch (Graph adds none of them), so the batch
-                # is retried one member at a time to add everyone who can be added.
+                # is retried one member at a time to add everyone who can be added. A failure
+                # can also be ambiguous: a timeout after Graph applied the add, then a retry
+                # refused with 400 because the members now exist. So membership is re-read
+                # first and again after the singles, and a user found in the group is
+                # recorded as added, never as failed.
+                $present = Get-GroupMemberIdSet -GroupId ([string]$group.id)
+                $singleFailures = [System.Collections.Generic.List[object]]::new()
                 foreach ($id in $batch) {
+                    if ($present.Contains($id)) { $record.MembersAdded.Add($id); continue }
                     try {
                         $null = Invoke-GraphPatch -Uri "$script:GraphBase/groups/$([uri]::EscapeDataString([string]$group.id))" -Body @{ 'members@odata.bind' = @("$script:GraphBase/directoryObjects/$id") } -RetryNotFound:$groupWasCreated
                         $record.MembersAdded.Add($id)
                     }
-                    catch { $record.MembersFailed.Add([ordered]@{ UserId = $id; Error = $_.Exception.Message }) }
+                    catch { $singleFailures.Add([ordered]@{ UserId = $id; Error = $_.Exception.Message }) }
+                }
+                if ($singleFailures.Count -gt 0) {
+                    $present = Get-GroupMemberIdSet -GroupId ([string]$group.id)
+                    foreach ($failure in $singleFailures) {
+                        if ($present.Contains($failure.UserId)) { $record.MembersAdded.Add($failure.UserId) }
+                        else { $record.MembersFailed.Add($failure) }
+                    }
                 }
             }
         }
@@ -1084,8 +1122,8 @@ try {
     }
 
     if ($campaignBlocked) {
-        $record.Skipped.Add('Campaign not changed: ' + ($readiness.Blockers -join ' '))
-        Write-Host 'Campaign not changed: the passkey policy blockers above still apply.' -ForegroundColor Yellow
+        $record.Skipped.Add('Campaign not changed: ' + ($campaignBlockers -join ' '))
+        Write-Host 'Campaign not changed: the blockers above still apply.' -ForegroundColor Yellow
     }
     else {
         # Rebuilt with the real group ID now that it exists.
