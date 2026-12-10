@@ -93,7 +93,7 @@ function Invoke-MgGraphRequest {
         $act = { param($when) if ($when) { [PSCustomObject]@{ lastSuccessfulSignInDateTime = $when } } else { $null } }
         return [PSCustomObject]@{ value = @(
             [PSCustomObject]@{ id='u-admin'; signInActivity=(& $act $recent);  displayName='Dale Hendricks'; userPrincipalName='dale@fabrikam-example.com';  userType='Member'; accountEnabled=$true }
-            [PSCustomObject]@{ id='u-member'; signInActivity=(& $act $recent); displayName='Marcus Whitfield'; userPrincipalName='marcus@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
+            [PSCustomObject]@{ id='u-member'; signInActivity=(& $act $recent); displayName='Marcus Whitfield'; userPrincipalName='marcus@fabrikam-example.com'; userType='Member'; accountEnabled=$true; assignedLicenses=@([PSCustomObject]@{ skuId='00000000-0000-4000-8000-0000000000e5'; disabledPlans=@() }) }
             [PSCustomObject]@{ id='u-safe'; signInActivity=(& $act $recent);   displayName='Nadia Ferreira'; userPrincipalName='nadia@fabrikam-example.com';  userType='Member'; accountEnabled=$true }
             [PSCustomObject]@{ id='u-noreport'; signInActivity=(& $act $recent); displayName='Ghost Account'; userPrincipalName='ghost@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
             [PSCustomObject]@{ id='u-legacy'; displayName='Rosalind Achebe'; userPrincipalName='rosalind@fabrikam-example.com'; userType='Member'; accountEnabled=$true; signInActivity=(& $act $null) }
@@ -103,7 +103,7 @@ function Invoke-MgGraphRequest {
             # The acceptance shape for the wider export: enabled, nonprivileged, a known
             # registration row, no passkey and NO phone method. On the no-passkey list, off
             # the SMS/voice list.
-            [PSCustomObject]@{ id='u-nophone'; signInActivity=(& $act $recent); displayName='Tobias Lindqvist'; userPrincipalName='tobias@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
+            [PSCustomObject]@{ id='u-nophone'; signInActivity=(& $act $recent); displayName='Tobias Lindqvist'; userPrincipalName='tobias@fabrikam-example.com'; userType='Member'; accountEnabled=$true; assignedLicenses=@() }
             # Holds no role and is in no role group today, but is PIM for Groups eligible to
             # join g-helpdesk, which holds one. One activation from privileged.
             [PSCustomObject]@{ id='u-pimgroup'; signInActivity=(& $act $recent); displayName='Ingrid Solberg'; userPrincipalName='ingrid@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
@@ -693,6 +693,38 @@ Describe 'A default run against a stubbed tenant' {
             $script:Summary.UsersMissingFromReport) | Should -Be $script:Summary.EnabledUsersAssessed
     }
 
+    It 'writes a group-import file of the licensed users on the no-passkey list, in Entra''s template' {
+        # The one targeting output meant to be uploaded as-is: Entra admin center, Group >
+        # Members > Bulk operations > Import members. One header line exactly as Microsoft's
+        # template spells it, then one object ID per line. u-member is licensed and on the
+        # wider list; u-nophone is on the wider list but holds no license, so is left off.
+        $path = Join-Path $script:OutDir 'assessment_CampaignGroup_Import.csv'
+        $path | Should -Exist
+        $lines = @(Get-Content -LiteralPath $path)
+        $lines[0] | Should -BeExactly 'Member object ID or user principal name [memberObjectIdOrUpn] Required'
+        $ids = @($lines | Select-Object -Skip 1)
+        $ids | Should -Contain 'u-member'
+        $ids | Should -Not -Contain 'u-nophone'
+
+        # Never wider than the no-passkey list it is cut from, so it inherits every hold-back.
+        $wider = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_NoPasskey_Nonprivileged.csv'))
+        $assessment = @(Import-Csv -LiteralPath $script:CsvPath)
+        foreach ($id in $ids) {
+            $upn = ($assessment | Where-Object UserId -eq $id).UserPrincipalName
+            $wider.UserPrincipalName | Should -Contain $upn
+        }
+
+        # No byte-order mark: the file is uploaded, not opened in Excel.
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) | Should -BeFalse
+
+        $script:Summary.CampaignGroupImportCount | Should -Be $ids.Count
+        ($script:Summary.CampaignGroupImportCount + $script:Summary.CampaignGroupUnlicensedOmitted +
+            $script:Summary.CampaignGroupLicenseUnknownOmitted) | Should -Be $script:Summary.NoPasskeyNonprivileged
+        $script:Summary.CampaignGroupUnlicensedOmitted | Should -BeGreaterThan 0
+        $script:StdOut | Should -Match 'Group import file'
+    }
+
     It 'puts a nonprivileged user with no phone method on the wider export only' {
         # The acceptance shape: enabled, nonprivileged, a known registration row, no
         # passkey, no SMS or voice method. Still needs a passkey; was never a campaign target.
@@ -875,7 +907,15 @@ Describe 'A default run against a stubbed tenant' {
         # retiring-only strength read as a live lockout path.
         $script:Summary.CaPoliciesOnSmsVoiceStrength |
             Should -Be ("Phone approvals for finance [enabled] via strength 'Phone transfer approvals' | " +
-                "Phone approvals or compliant device [enabled] via strength 'Phone transfer approvals'")
+                "Phone approvals or compliant device [enabled] via strength 'Phone transfer approvals' or compliantDevice")
+    }
+
+    It 'separates a retiring strength offered beside another control from one the policy cannot do without' {
+        # Under "require one of", a compliant device satisfies the policy on its own, so the
+        # strength retiring does not start failing anyone who has one. The yellow line counts
+        # only policies that cannot be met without the strength; the other is named apart.
+        $script:StdOut | Should -Match "Conditional Access: 1 enabled policy grants through an SMS/voice-permitting strength: Phone approvals for finance via strength 'Phone transfer approvals'\."
+        $script:StdOut | Should -Match "1 more enabled policy offers such a strength beside another control: Phone approvals or compliant device via strength 'Phone transfer approvals' or compliantDevice"
     }
 
     It 'names an enabled CA block on security-info registration, with its scope and condition' {
@@ -1026,6 +1066,8 @@ Describe 'A run whose privilege discovery fails' {
         # would write. It must not survive, or it reads as today's result.
         'STALE,DATA' | Set-Content -LiteralPath $script:DenyCampaign
         'STALE,DATA' | Set-Content -LiteralPath $script:DenyWider
+        $script:DenyImport = Join-Path $script:DenyOut 'denied_CampaignGroup_Import.csv'
+        'STALE,DATA' | Set-Content -LiteralPath $script:DenyImport
 
         $script:DenySummaryPath = Join-Path $script:DenyRoot 'denied-summary.json'
         $denyStdOut = Join-Path $script:DenyRoot 'denied-stdout.txt'
@@ -1064,6 +1106,7 @@ Describe 'A run whose privilege discovery fails' {
     It 'writes neither targeting export' {
         $script:DenyCampaign | Should -Not -Exist
         $script:DenyWider | Should -Not -Exist
+        $script:DenyImport | Should -Not -Exist
     }
 
     It 'removes the stale export rather than leaving it to be read as this run''s' {
@@ -1143,6 +1186,8 @@ Describe 'A run where role discovery succeeds but the PIM for Groups read is ref
         # Yesterday's successful exports, exactly where today's would go.
         'STALE,DATA' | Set-Content -LiteralPath $script:PgCampaign
         'STALE,DATA' | Set-Content -LiteralPath $script:PgWider
+        $script:PgImport = Join-Path $script:PgOut 'partial_CampaignGroup_Import.csv'
+        'STALE,DATA' | Set-Content -LiteralPath $script:PgImport
 
         $script:PgSummaryPath = Join-Path $script:PgRoot 'summary.json'
         $pgStdOut = Join-Path $script:PgRoot 'stdout.txt'
@@ -1185,6 +1230,7 @@ Describe 'A run where role discovery succeeds but the PIM for Groups read is ref
     It 'withholds both actionable exports' {
         $script:PgCampaign | Should -Not -Exist
         $script:PgWider | Should -Not -Exist
+        $script:PgImport | Should -Not -Exist
     }
 
     It 'does not leave yesterday''s exports available as today''s result' {
@@ -1212,6 +1258,8 @@ Describe 'A run where role discovery succeeds but the PIM for Groups read is ref
     It 'keeps the tenant-wide figures, and claims nothing about privilege on any row' {
         $script:PgSummary.UsersWithPasskey | Should -Be 3
         $script:PgSummary.CampaignCandidates | Should -BeNullOrEmpty
+        $script:PgSummary.CampaignGroupImportCount | Should -BeNullOrEmpty
+        $script:PgSummary.CampaignGroupImportPath | Should -BeNullOrEmpty
         $script:PgSummary.NoPasskeyNonprivileged | Should -BeNullOrEmpty
         foreach ($row in @(Import-Csv -LiteralPath $script:PgCsv)) {
             $row.PrivilegeSource | Should -BeExactly '(not determined)'

@@ -70,6 +70,7 @@ No test contacts a live tenant, and nothing here authorizes one: a live-tenant r
 | `Compare-EntraSmsVoiceAssessment.ps1` | Diff two assessments to see whether the campaign moved anybody. Files only — no Graph. |
 | `New-EntraSmsVoiceEstateReport.ps1` | Roll a sweep summary up into one HTML page ranking every customer. Files only. |
 | `Show-EntraSmsVoiceSweepGui.ps1` | WPF window over the sweep. Windows only. |
+| `New-EntraSmsVoiceAiNarrative.ps1` | Opt-in client summary drafted by the Claude API from an allowlist of summary counts. The project's only third-party call; no names leave. `tests/AiNarrative.Tests.ps1` pins the allowlist. Key from `EP_ANTHROPIC_API_KEY` only. |
 | `Get-EntraPasskeyCampaignAudience.ps1` | Active users of one tenant for a passkey registration campaign, plus every excluded account with reasons. Read-only; `User.Read.All`, `AuditLog.Read.All`. Its `$phoneMethods`/`$passkeyMethods` are copies a test holds equal to the assessment's. |
 | `Set-EntraPasskeyCampaign.ps1` | Group + members + registration campaign from that audience. The only writer; preview by default. Runbook: `docs/Passkey-Campaign.md`. |
 
@@ -114,6 +115,7 @@ Two actionable exports are written on every run by **one** function, `Get-NoPass
 |---|---|
 | `<stem>_NoPasskey_Nonprivileged.csv` | Known, enabled, in-scope nonprivileged users without a registered passkey. Not "everyone without a passkey": unknown registration status, privileged users and pattern-excluded users are outside it. |
 | `<stem>_SmsVoiceUsers_NoPasskey.csv` | The subset of the above who also hold a `$phoneMethods` method (`-RequirePhoneMethod`). Never the whole no-passkey population. |
+| `<stem>_CampaignGroup_Import.csv` | The licensed users of the first file, cut from `$noPasskeyRows` (never rebuilt), as object IDs under Entra's Import members header. No BOM. License state is three-valued (`$licenseStateById`): an absent `assignedLicenses` is unknown, never licensed. |
 
 The function returns privileged users tagged rather than dropped; the caller splits kept from omitted off one evaluated collection, so kept + omitted = qualifying by construction and each file's omitted count holds only users who would otherwise have been on that file. Counts on `$summary` are taken from the collections that were written, never from a second filter.
 
@@ -132,7 +134,7 @@ A user with several sources is counted once, labels joined with ` + `. Outside t
 
 It returns `Complete` and `Gaps` alongside the set. **An incomplete read is never an empty list.** The failure policy lives in one place in the Execution section: if `Complete` is false, neither targeting export is written, the related summary counts are `$null` (not 0), and every row's `PrivilegeSource` reads `(not determined)`. The assessment CSV, action list, tickets and HTML are still written. A 404 on a group expansion is an answer (the principal was not a group), not a gap; an empty eligibility collection is an answer too. A 404 on an owner read *is* a gap, because that group answered moments earlier; so is an owner record with no `id`.
 
-On **every** run, any earlier file of either targeting name is removed before the first write (just before the assessment CSV). If one cannot be removed, the run throws there with nothing written; never report a removal you have not confirmed with `Test-Path`.
+On **every** run, any earlier file of any of the three targeting names is removed before the first write (just before the assessment CSV). If one cannot be removed, the run throws there with nothing written; never report a removal you have not confirmed with `Test-Path`.
 
 `IsAdmin` (from the registration report) still drives risk scoring. It is also a second opinion for the exports, never a substitute for discovery: a user it marks admin whom discovery did not find is held back with `PrivilegeSource` = `Admin per registration report`, on the row and in `Get-NoPasskeyCandidate`. The selector also throws on a `$null` privileged set (pass an empty set) and holds back a row with no `UserId` as `(not determined)`.
 

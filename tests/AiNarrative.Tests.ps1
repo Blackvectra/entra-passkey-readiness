@@ -1,0 +1,485 @@
+#Requires -Version 7.4
+#Requires -Modules Pester
+
+# Covers New-EntraSmsVoiceAiNarrative.ps1, the one script that sends anything to a third party.
+#
+# Every other script reads Graph and writes files. This one POSTs a description of a customer
+# tenant to the Claude API, so the tests below pin what that description may contain: a fixed
+# allowlist of counts, flags, policy states and day-precision dates, copied field by field from
+# the summary. Nothing here contacts the network; Invoke-RestMethod is mocked throughout.
+
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+
+    $script:NarrativePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'New-EntraSmsVoiceAiNarrative.ps1'
+    . (Import-ScriptFunction -Path $script:NarrativePath -Name @(
+            'Get-PropertyValue', 'ConvertTo-SafeHtml', 'New-NarrativePayload', 'New-NarrativeRequestBody',
+            'ConvertFrom-NarrativeResponse', 'New-NarrativeHtml', 'Get-NarrativeApiKey'))
+
+    foreach ($name in 'NarrativeCountFields', 'NarrativeFlagFields', 'NarrativeStateFields', 'NarrativeDateFields') {
+        Set-Variable -Scope Script -Name $name -Value (Get-ScriptArrayVariable -Path $script:NarrativePath -Name $name)
+    }
+    $script:AllowedFields = @($script:NarrativeCountFields + $script:NarrativeFlagFields +
+        $script:NarrativeStateFields + $script:NarrativeDateFields)
+
+    # Identifiers that must never leave the workstation. Each is planted in a field of the
+    # fixture summary below; the payload tests search for all of them.
+    $script:Identifiers = @(
+        'c0ffee00-1111-4222-8333-444455556666'
+        'contoso-example.com'
+        'All Staff (Sydney)'
+        'Require MFA for Contoso Board'
+        'Phone Approvals Only'
+        'priya.natarajan'
+        'Break Glass Accounts'
+        'C:\Evidence'
+    )
+
+    function New-FixtureSummary {
+        # The shape the assessment emits, with an identifier in every field that can carry one.
+        [PSCustomObject][ordered]@{
+            TenantId                         = 'c0ffee00-1111-4222-8333-444455556666'
+            AssessmentTimeUtc                = '2026-12-08T09:14:22.1234567Z'
+            DirectoryUsersReturned           = 212
+            EnabledUsersAssessed             = 198
+            UsersSkippedNotEnabled           = 14
+            RegistrationCampaignState        = 'enabled'
+            PolicyMigrationState             = 'migrationInProgress'
+            SmsPolicyState                   = 'enabled'
+            VoicePolicyState                 = 'disabled'
+            SmsPolicyInclude                 = 'group: All Staff (Sydney)'
+            SmsPolicyExclude                 = 'group: Break Glass Accounts'
+            VoicePolicyInclude               = ''
+            VoicePolicyExclude               = ''
+            InSmsPolicyScope                 = 180
+            InVoicePolicyScope               = 0
+            UnresolvedPolicyTargets          = 'group 7f1c... (Contoso Board)'
+            SmsSignInEnabledFor              = 'group: All Staff (Sydney)'
+            AuthStrengthsAllowingSmsVoice    = 'Phone Approvals Only [custom] combos: sms'
+            AuthStrengthsOnlySmsVoice        = 'Phone Approvals Only'
+            CaPoliciesRequiringMfa           = 'Require MFA for Contoso Board [enabled]'
+            CaMfaPoliciesEnabled             = 3
+            CaPoliciesOnSmsVoiceStrength     = "Require MFA for Contoso Board [enabled] via strength 'Phone Approvals Only'"
+            AuthStrengthsPhoneNotPasskey     = 'Phone Approvals Only'
+            CaPhoneNotPasskeyStrengthEnabled = 1
+            CaPoliciesOnRegistration         = 'Register from contoso-example.com offices [enabled] BlocksRegistrationUnderConditions'
+            CaRegistrationBlockingEnabled    = 1
+            LegacyPerUserMfaChecked          = $true
+            LegacyPerUserMfaInForce          = 4
+            LegacyPerUserMfaUnreadable       = 0
+            MigrationCandidates              = 150
+            Critical                         = 12
+            High                             = 30
+            Moderate                         = 60
+            Low                              = 48
+            PasswordlessCapableInScope       = 20
+            UsersWithPasskey                 = 41
+            UsersWithoutPasskey              = 150
+            BlockedAtRetirement              = 27
+            BlockedAdminsAtRetirement        = 2
+            PasskeyPolicyState               = 'enabled'
+            AuthenticatorPolicyState         = 'enabled'
+            UsersInPasskeyScope              = 198
+            UsersInAuthenticatorScope        = 198
+            BlockedOutsidePasskeyScope       = 0
+            BlockedOutsideAuthenticatorScope = 0
+            BlockedWithNoDestination         = 0
+            UsersDefaultingToPhonePrompt     = 33
+            UnrecognizedMethods              = ''
+            UsersExcludedByPattern           = 3
+            ExcludeUpnPattern                = 'svc-*@contoso-example.com'
+            UsersMissingFromReport           = 7
+            StaleAccountsInActionList        = 5
+            NeverSignedInInActionList        = 2
+            OldestReportRowUtc               = '2026-12-07T22:01:00Z'
+            OutputPath                       = 'C:\Evidence\Contoso'
+            ActionListPath                   = 'C:\Evidence\Contoso\priya.natarajan_ActionList.csv'
+            CampaignCandidates               = 90
+            NoPasskeyNonprivileged           = 140
+            CampaignPrivilegedOmitted        = 1
+            NoPasskeyPrivilegedOmitted       = 3
+            PrivilegeDiscoveryComplete       = $true
+            PrivilegedUsersFound             = 9
+            PrivilegeDiscoveryGaps           = ''
+            PrivilegeCoverageNote            = 'Azure RBAC and app roles are not assessed for contoso-example.com.'
+        }
+    }
+
+    function New-ModelReply {
+        # A Messages API response carrying a narrative as its text block.
+        param([string]$StopReason = 'end_turn', $Narrative)
+        if (-not $PSBoundParameters.ContainsKey('Narrative')) {
+            $Narrative = [ordered]@{
+                headline = 'Twenty-seven people lose their only sign-in method on 2027-02-01.'
+                summary  = 'Of 198 enabled users assessed, 27 hold nothing but a phone that satisfies MFA.'
+                actions  = @(
+                    [ordered]@{ title = 'Move the 27 first'; detail = 'Register a passkey or Authenticator for each.'; population = 'BlockedAtRetirement' }
+                    [ordered]@{ title = 'Campaign the rest'; detail = 'Send the passkey campaign.'; population = 'NoPasskeyNonprivileged' }
+                )
+                caveats  = @('Registration is not use.')
+            }
+        }
+        [PSCustomObject]@{
+            stop_reason = $StopReason
+            content     = @([PSCustomObject]@{ type = 'text'; text = ($Narrative | ConvertTo-Json -Depth 6) })
+        }
+    }
+
+    $script:Now = [datetime]::new(2026, 12, 10, 0, 0, 0, [System.DateTimeKind]::Utc)
+}
+
+Describe 'The allowlist of what may leave the workstation' {
+
+    It 'names only fields the assessment summary actually emits' {
+        # A misspelt entry would silently send nothing, and a reader would trust a list that
+        # does not match the summary. Read the field names from the assessment itself.
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Get-AssessmentScriptPath), [ref]$null, [ref]$null)
+        $summaryAssign = $ast.FindAll({
+                $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $args[0].Left.Extent.Text -eq '$summary' -and $args[0].Right.Extent.Text -match '^\[PSCustomObject\]'
+            }, $true) | Select-Object -First 1
+        $hashtable = $summaryAssign.Right.Find({ $args[0] -is [System.Management.Automation.Language.HashtableAst] }, $true)
+        $emitted = @($hashtable.KeyValuePairs | ForEach-Object { $_.Item1.Value })
+        $emitted += [regex]::Matches((Get-Content -LiteralPath (Get-AssessmentScriptPath) -Raw),
+            'Add-Member -NotePropertyName (\w+)') | ForEach-Object { $_.Groups[1].Value }
+
+        $emitted.Count | Should -BeGreaterThan 40
+        foreach ($field in $script:AllowedFields) { $field | Should -BeIn $emitted }
+    }
+
+    It 'contains no field that carries a name, a path or the tenant ID' {
+        # UsersExcludedByPattern is a count; the pattern itself is ExcludeUpnPattern.
+        $nameBearing = 'TenantId|Include$|Exclude$|^CaPolicies|^AuthStrengths|Unresolved|SignInEnabledFor|Unrecognized|UpnPattern$|Gaps$|Note$|Path$'
+        @($script:AllowedFields | Where-Object { $_ -match $nameBearing }) | Should -BeNullOrEmpty
+    }
+
+    It 'carries the headline figures a narrative cannot be written without' {
+        foreach ($field in 'BlockedAtRetirement', 'EnabledUsersAssessed', 'UsersWithPasskey', 'UsersMissingFromReport', 'BlockedWithNoDestination') {
+            $field | Should -BeIn $script:AllowedFields
+        }
+    }
+}
+
+Describe 'New-NarrativePayload' {
+
+    BeforeAll {
+        $script:Payload = New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now
+        $script:PayloadJson = $script:Payload | ConvertTo-Json -Depth 6
+    }
+
+    It 'sends no identifier planted in the summary' {
+        foreach ($identifier in $script:Identifiers) {
+            $script:PayloadJson | Should -Not -BeLike "*$identifier*" -Because "'$identifier' names the customer"
+        }
+        # No GUID of any kind, and no address-shaped text.
+        $script:PayloadJson | Should -Not -Match '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+        $script:PayloadJson | Should -Not -Match '@'
+    }
+
+    It 'copies only allowlisted fields' {
+        $sent = @($script:Payload.Assessment.Keys)
+        $sent.Count | Should -BeGreaterThan 0
+        foreach ($key in $sent) { $key | Should -BeIn $script:AllowedFields }
+    }
+
+    It 'keeps a field added to the summary later out until someone allowlists it' {
+        $summary = New-FixtureSummary
+        $summary | Add-Member -NotePropertyName FutureCount -NotePropertyValue 5
+        $summary | Add-Member -NotePropertyName FutureCustomerName -NotePropertyValue 'Contoso Pty Ltd'
+        $json = New-NarrativePayload -Summary $summary -Now $script:Now | ConvertTo-Json -Depth 6
+        $json | Should -Not -Match 'FutureCount|FutureCustomerName|Contoso Pty'
+    }
+
+    It 'sends a count as a number and an unassessed count as null, never zero' {
+        $script:Payload.Assessment.BlockedAtRetirement | Should -Be 27
+        $summary = New-FixtureSummary
+        $summary.CaPhoneNotPasskeyStrengthEnabled = $null
+        $payload = New-NarrativePayload -Summary $summary -Now $script:Now
+        $payload.Assessment.Contains('CaPhoneNotPasskeyStrengthEnabled') | Should -BeTrue
+        $payload.Assessment.CaPhoneNotPasskeyStrengthEnabled | Should -BeNullOrEmpty
+    }
+
+    It 'withholds a count that is not a whole number rather than sending the text' {
+        $summary = New-FixtureSummary
+        $summary.BlockedAtRetirement = 'see Contoso note'
+        $payload = New-NarrativePayload -Summary $summary -Now $script:Now
+        $payload.Assessment.BlockedAtRetirement | Should -BeNullOrEmpty
+        ($payload | ConvertTo-Json -Depth 6) | Should -Not -Match 'Contoso'
+    }
+
+    It 'withholds a policy state that is not a bare state word' {
+        $summary = New-FixtureSummary
+        $summary.SmsPolicyState = 'enabled for Contoso Board'
+        $payload = New-NarrativePayload -Summary $summary -Now $script:Now
+        $payload.Assessment.SmsPolicyState | Should -BeNullOrEmpty
+        $script:Payload.Assessment.PolicyMigrationState | Should -Be 'migrationInProgress'
+    }
+
+    It 'reduces timestamps to the day' {
+        $script:Payload.Assessment.AssessmentTimeUtc | Should -Be '2026-12-08'
+        $script:Payload.Assessment.OldestReportRowUtc | Should -Be '2026-12-07'
+    }
+
+    It 'states the two dates and the days left from an injected clock' {
+        $script:Payload.Dates.PasskeyAutoEnablement | Should -Be '2026-09-01'
+        $script:Payload.Dates.SmsVoiceRetirement | Should -Be '2027-02-01'
+        $script:Payload.Dates.Today | Should -Be '2026-12-10'
+        $script:Payload.Dates.DaysUntilRetirement | Should -Be 53
+    }
+}
+
+Describe 'New-NarrativeRequestBody' {
+
+    BeforeAll {
+        $script:Body = New-NarrativeRequestBody -Payload (New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now)
+    }
+
+    It 'asks for structured output against a closed schema' {
+        $script:Body.output_config.format.type | Should -Be 'json_schema'
+        $script:Body.output_config.format.schema.additionalProperties | Should -BeFalse
+        $script:Body.output_config.format.schema.properties.actions.items.additionalProperties | Should -BeFalse
+        $script:Body.output_config.effort | Should -Not -BeNullOrEmpty
+    }
+
+    It 'restricts an action''s population to allowlisted fields' {
+        $enum = @($script:Body.output_config.format.schema.properties.actions.items.properties.population.enum)
+        $enum.Count | Should -BeGreaterThan 0
+        foreach ($value in $enum) { $value | Should -BeIn $script:AllowedFields }
+    }
+
+    It 'carries the payload as data in the user turn and the rules in the system prompt' {
+        $script:Body.messages.Count | Should -Be 1
+        $script:Body.messages[0].role | Should -Be 'user'
+        $script:Body.messages[0].content | Should -Match '"BlockedAtRetirement": 27'
+        $script:Body.system | Should -Match 'not assessed'
+        $script:Body.system | Should -Match 'Registered is not used|registration is not use'
+    }
+
+    It 'opts into the server-side refusal fallback' {
+        $script:Body.fallbacks | Should -Be 'default'
+    }
+
+    # Each rule below was added after a live draft got it wrong. The prompt cannot guarantee
+    # the model obeys; these pin that the rule is at least stated.
+    It 'tells the model a tenant with no Conditional Access MFA policy is the lead finding' {
+        $script:Body.system | Should -Match 'CaMfaPoliciesEnabled'
+        $script:Body.system | Should -Match 'Security defaults were not assessed'
+    }
+
+    It 'forbids advising that legacy per-user MFA be turned off without a Conditional Access policy in place' {
+        # On a tenant with no CA MFA policy, per-user MFA may be the only MFA anybody has.
+        $script:Body.system | Should -Match 'Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero'
+    }
+
+    It 'forbids inventing a cause for a check that did not complete' {
+        $script:Body.system | Should -Match 'never give a cause'
+    }
+
+    It 'names enabled accounts as enabled, not active, and scope as scope' {
+        $script:Body.system | Should -Match 'enabled, never "active"'
+        $script:Body.system | Should -Match 'MigrationCandidates'
+    }
+}
+
+Describe 'ConvertFrom-NarrativeResponse' {
+
+    It 'returns the narrative on a normal stop' {
+        $narrative = ConvertFrom-NarrativeResponse -Response (New-ModelReply)
+        $narrative.headline | Should -Match 'Twenty-seven'
+        @($narrative.actions).Count | Should -Be 2
+    }
+
+    It 'refuses to use a reply that stopped for <_>' -ForEach @('refusal', 'max_tokens', 'pause_turn') {
+        { ConvertFrom-NarrativeResponse -Response (New-ModelReply -StopReason $_) } | Should -Throw "*$_*"
+    }
+
+    It 'rejects a reply missing a required field' {
+        $bad = New-ModelReply -Narrative ([ordered]@{ headline = 'x'; summary = 'y'; caveats = @() })
+        { ConvertFrom-NarrativeResponse -Response $bad } | Should -Throw '*actions*'
+    }
+
+    It 'rejects an action that cites a population outside the allowlist' {
+        $bad = New-ModelReply -Narrative ([ordered]@{
+                headline = 'x'; summary = 'y'; caveats = @()
+                actions  = @([ordered]@{ title = 't'; detail = 'd'; population = 'TenantId' })
+            })
+        { ConvertFrom-NarrativeResponse -Response $bad } | Should -Throw '*TenantId*'
+    }
+
+    It 'reads past a fallback marker to the text block' {
+        $reply = New-ModelReply
+        $reply.content = @([PSCustomObject]@{ type = 'fallback' }) + @($reply.content)
+        (ConvertFrom-NarrativeResponse -Response $reply).headline | Should -Match 'Twenty-seven'
+    }
+}
+
+Describe 'New-NarrativeHtml' {
+
+    It 'escapes markup in anything the model wrote' {
+        $narrative = [PSCustomObject]@{
+            headline = '<script>alert(1)</script>'
+            summary  = '<img src=x onerror=alert(2)>'
+            actions  = @([PSCustomObject]@{ title = '<b>t</b>'; detail = '<i>d</i>'; population = 'BlockedAtRetirement' })
+            caveats  = @('<iframe>')
+        }
+        $payload = New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now
+        $html = New-NarrativeHtml -Narrative $narrative -Payload $payload
+        $html | Should -Not -Match '<script>alert|<img src|<b>t</b>|<iframe>'
+        $html | Should -Match '&lt;script&gt;'
+    }
+
+    It 'carries the review banner and the figures that were sent' {
+        $payload = New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now
+        $html = New-NarrativeHtml -Narrative (ConvertFrom-NarrativeResponse -Response (New-ModelReply)) -Payload $payload
+        $html | Should -Match 'AI-drafted from aggregate counts\. Review before sending\.'
+        # The population figure comes from the payload, not from the model's prose.
+        $html | Should -Match 'BlockedAtRetirement.{0,40}27'
+    }
+}
+
+Describe 'Get-NarrativeApiKey' {
+
+    BeforeEach { $script:SavedKey = $env:EP_ANTHROPIC_API_KEY; $script:SavedGeneric = $env:ANTHROPIC_API_KEY }
+    AfterEach { $env:EP_ANTHROPIC_API_KEY = $script:SavedKey; $env:ANTHROPIC_API_KEY = $script:SavedGeneric }
+
+    It 'reads EP_ANTHROPIC_API_KEY' {
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-ep'
+        Get-NarrativeApiKey | Should -Be 'sk-test-ep'
+    }
+
+    It 'never falls back to the generic ANTHROPIC_API_KEY' {
+        # A key set for another tool must not be picked up, and billed, by this one.
+        $env:EP_ANTHROPIC_API_KEY = $null
+        $env:ANTHROPIC_API_KEY = 'sk-test-generic'
+        { Get-NarrativeApiKey } | Should -Throw '*EP_ANTHROPIC_API_KEY*'
+    }
+
+    It 'reads a named SecretManagement secret first' {
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-ep'
+        function Get-Secret { param($Name, [switch]$AsPlainText) if ($Name -eq 'claude' -and $AsPlainText) { 'sk-test-vault' } }
+        Get-NarrativeApiKey -ApiKeyName 'claude' | Should -Be 'sk-test-vault'
+    }
+
+    It 'falls back to the vault secret EP_ANTHROPIC_API_KEY when the variable is unset' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { param($Name, [switch]$AsPlainText) if ($Name -ceq 'EP_ANTHROPIC_API_KEY' -and $AsPlainText) { 'sk-test-default-vault' } }
+        Get-NarrativeApiKey | Should -Be 'sk-test-default-vault'
+    }
+
+    It 'prefers the environment variable over the default vault secret' {
+        # A key set for this session is a deliberate choice; the stored one is the standing default.
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-ep'
+        function Get-Secret { 'sk-test-default-vault' }
+        Get-NarrativeApiKey | Should -Be 'sk-test-ep'
+    }
+
+    It 'treats a missing or locked vault secret as no key, and says where to put one' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { throw 'The secret EP_ANTHROPIC_API_KEY was not found.' }
+        { Get-NarrativeApiKey } | Should -Throw '*Set-Secret -Name EP_ANTHROPIC_API_KEY*'
+    }
+
+    It 'never reads a generic ANTHROPIC_API_KEY secret from the vault' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { param($Name) if ($Name -eq 'ANTHROPIC_API_KEY') { 'sk-test-generic' } else { throw 'not found' } }
+        { Get-NarrativeApiKey } | Should -Throw '*EP_ANTHROPIC_API_KEY*'
+    }
+}
+
+Describe 'The script end to end, with the API mocked' {
+
+    BeforeAll {
+        $script:Out = Join-Path ([System.IO.Path]::GetTempPath()) "narrative-$(New-Guid)"
+        New-Item -ItemType Directory -Path $script:Out | Out-Null
+    }
+    AfterAll { Remove-Item -LiteralPath $script:Out -Recurse -Force -ErrorAction SilentlyContinue }
+
+    BeforeEach { $script:SavedKey = $env:EP_ANTHROPIC_API_KEY }
+    AfterEach { $env:EP_ANTHROPIC_API_KEY = $script:SavedKey }
+
+    It 'posts once to the Messages API with the key in its header and writes the page' {
+        # The mock runs in the script's scope, not the test's, so the request is checked with
+        # parameter filters rather than captured into a test variable.
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-e2e'
+        Mock Invoke-RestMethod { New-ModelReply }
+        $target = Join-Path $script:Out 'narrative.html'
+
+        New-FixtureSummary | & $script:NarrativePath -OutputPath $target -SkipAclHardening -Now $script:Now 6>$null
+
+        Should -Invoke Invoke-RestMethod -Times 1 -Exactly
+        Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
+            $Method -eq 'POST' -and $Uri -ceq 'https://api.anthropic.com/v1/messages' -and
+            $Headers['x-api-key'] -eq 'sk-test-e2e' -and $Headers['anthropic-version'] -and
+            $Headers['anthropic-beta'] -match 'server-side-fallback' -and $Body -notmatch 'sk-test-e2e'
+        }
+        foreach ($identifier in $script:Identifiers) {
+            Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter { $Body.Contains($identifier) }
+        }
+
+        Test-Path -LiteralPath $target | Should -BeTrue
+        Get-Content -LiteralPath $target -Raw | Should -Match 'Twenty-seven'
+    }
+
+    It 'shows the payload and makes no request with -ShowPayload' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        Mock Invoke-RestMethod { throw 'no request expected' }
+        $shown = New-FixtureSummary | & $script:NarrativePath -ShowPayload -Now $script:Now 6>$null
+        Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+        $request = ($shown -join "`n") | ConvertFrom-Json
+        $request.messages[0].content | Should -Match '"BlockedAtRetirement": 27'
+    }
+
+    It 'stops before any request when no key is set, and names where to put one' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        # Stands in for the default vault, so a key stored on the machine running the tests
+        # cannot turn this into a passing request.
+        function Get-Secret { throw 'not found' }
+        Mock Invoke-RestMethod { throw 'no request expected' }
+        { New-FixtureSummary | & $script:NarrativePath -OutputPath (Join-Path $script:Out 'nokey.html') -SkipAclHardening -Now $script:Now 6>$null } |
+            Should -Throw '*EP_ANTHROPIC_API_KEY*'
+        Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+        Test-Path -LiteralPath (Join-Path $script:Out 'nokey.html') | Should -BeFalse
+    }
+
+    It 'writes no page when the model refuses' {
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-e2e'
+        Mock Invoke-RestMethod { New-ModelReply -StopReason 'refusal' }
+        $target = Join-Path $script:Out 'refused.html'
+        { New-FixtureSummary | & $script:NarrativePath -OutputPath $target -SkipAclHardening -Now $script:Now 6>$null } |
+            Should -Throw '*refusal*'
+        Test-Path -LiteralPath $target | Should -BeFalse
+    }
+
+    It 'never puts the key into an error, even when the request fails' {
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-secret-value'
+        Mock Invoke-RestMethod { throw "401 Unauthorized for header x-api-key=$($Headers['x-api-key'])" }
+        $caught = $null
+        try {
+            New-FixtureSummary | & $script:NarrativePath -OutputPath (Join-Path $script:Out 'fail.html') -SkipAclHardening -Now $script:Now 6>$null
+        } catch { $caught = $_ }
+        $caught | Should -Not -BeNullOrEmpty
+        ($caught | Out-String) | Should -Not -Match 'sk-test-secret-value'
+    }
+
+    It 'picks the summary out of a -PassThru stream that also carries user rows' {
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-e2e'
+        Mock Invoke-RestMethod { New-ModelReply }
+        $row = [PSCustomObject]@{ UserPrincipalName = 'priya.natarajan@contoso-example.com'; Risk = 'Critical' }
+        @($row, (New-FixtureSummary)) | & $script:NarrativePath -OutputPath (Join-Path $script:Out 'rows.html') -SkipAclHardening -Now $script:Now 6>$null
+        Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Body -notmatch 'priya|contoso' -and $Body -match 'BlockedAtRetirement' }
+    }
+}
+
+Describe 'The narrative is opt-in' {
+
+    It 'is never called by the assessment, the sweep or the GUI' {
+        foreach ($path in (Get-AssessmentScriptPath), (Get-SweepScriptPath), (Get-SweepGuiScriptPath)) {
+            Get-Content -LiteralPath $path -Raw | Should -Not -Match 'AiNarrative|api\.anthropic\.com'
+        }
+    }
+
+    It 'reads no Graph data' {
+        $text = Get-Content -LiteralPath $script:NarrativePath -Raw
+        $text | Should -Not -Match 'Invoke-MgGraphRequest|Connect-MgGraph|graph\.microsoft\.com'
+    }
+}

@@ -78,6 +78,7 @@ TicketHistory.json
 *_Excluded.csv
 *_CampaignPlan.json
 *_CampaignChange.json
+*_CampaignGroup_Import.csv
 
 # -ExportFixScript writes a remediation script naming real users, and
 # Compare-EntraSmsVoiceAssessment writes its diff beside the exports it compared.

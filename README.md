@@ -29,6 +29,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | [Risk classifications](#risk-classifications) | How the five bands are derived |
 | [The window](#the-window) | Entering many tenants without hand-editing a CSV |
 | [Estate roll-up](#estate-roll-up) | One page across every customer in a sweep |
+| [AI client narrative](#ai-client-narrative) | An executive summary drafted by Claude from counts only, with your own API key |
 | [Can they actually move?](#can-they-actually-move) | Whether the destination method is even enabled and in scope for the people being told to move |
 | [Who actually gets stopped](#who-actually-gets-stopped) | The lockout population, which is not the same as the risk bands |
 | [Who has a passkey](#who-has-a-passkey) | Passkey adoption: who has one registered and who does not, and why Windows Hello is not counted |
@@ -138,6 +139,7 @@ Treat `Jan 28, 2027` as an artefact of Microsoft's analyzer rather than a publis
 | `Invoke-EntraSmsVoiceSweep.ps1` | Assess many tenants, with optional concurrency and resume. |
 | `Compare-EntraSmsVoiceAssessment.ps1` | Diff two assessments to see whether the campaign is moving anybody. Reads files only; no Graph, no permissions. |
 | `New-EntraSmsVoiceEstateReport.ps1` | Roll a sweep up into one page ranking every customer. Reads files only. See [Estate roll-up](#estate-roll-up). |
+| `New-EntraSmsVoiceAiNarrative.ps1` | Draft a client executive summary with Claude from one assessment's counts. Opt-in; sends no names. See [AI client narrative](#ai-client-narrative). |
 | `Show-EntraSmsVoiceSweepGui.ps1` | Windows window over the sweep: type in tenants, press Run, get a folder per customer. See [The window](#the-window). |
 | `Get-EntraPasskeyCampaignAudience.ps1` | List one tenant's active users for a passkey registration campaign, and everyone left out with the reason. Read-only. See [Passkey registration campaign](#passkey-registration-campaign). |
 | `Set-EntraPasskeyCampaign.ps1` | Put that audience in a security group and point the registration campaign at it. **The one script that writes**, and only with `-Apply`; it previews by default. |
@@ -534,18 +536,20 @@ Producing the list is read-only. Creating and populating the group stays a delib
 
 ### The no-passkey exports
 
-Two files, written beside the assessment CSV on every run where privilege discovery completes. If any role or PIM read is refused, neither is written and their summary counts are blank rather than zero:
+Three files, written beside the assessment CSV on every run where privilege discovery completes. If any role or PIM read is refused, none is written and their summary counts are blank rather than zero:
 
 ```powershell
 .\Get-EntraSmsVoiceMigrationImpact.ps1 -CustomerName 'Contoso' -OutputPath C:\Reports\Contoso.csv
 # -> C:\Reports\Contoso_NoPasskey_Nonprivileged.csv    known, enabled, in-scope nonprivileged users without a registered passkey
 # -> C:\Reports\Contoso_SmsVoiceUsers_NoPasskey.csv     the subset who also hold a phone method
+# -> C:\Reports\Contoso_CampaignGroup_Import.csv       the licensed users from the first file, ready to upload into a group
 ```
 
 | File | Answers |
 |---|---|
 | `_NoPasskey_Nonprivileged.csv` | **The actionable size of the passkey rollout.** Known, enabled, in-scope nonprivileged users without a registered passkey. It is **not** everyone without a passkey: users with unknown registration status (`UsersMissingFromReport`), privileged users (the omitted counts) and users excluded by `-ExcludeUpnPattern` are outside it, and each stays visible in the assessment CSV and the summary. |
 | `_SmsVoiceUsers_NoPasskey.csv` | **Who the registration campaign should target first.** The subset of the above who also hold a retiring SMS or voice method. |
+| `_CampaignGroup_Import.csv` | **The campaign group, ready to upload.** The licensed users from `_NoPasskey_Nonprivileged.csv`, as object IDs under the one header line Entra's [Import members](https://learn.microsoft.com/entra/identity/users/groups-bulk-import-members) template uses. Upload it as-is: Group > Members > Bulk operations > Import members. Users with no license (shared mailboxes, room and service accounts) are left off and counted in `CampaignGroupUnlicensedOmitted`; users whose license state Graph did not return are left off and counted in `CampaignGroupLicenseUnknownOmitted`. To leave out other users too, use `-ExcludeUpnPattern`, which removes them from all three files. |
 
 The second is a **strict subset** of the first. A user with no phone number and no passkey is in the first file and not the second, and still needs a passkey — so never read the SMS/voice file as the whole no-passkey population.
 
@@ -925,6 +929,46 @@ The first two get their own callout bands above the table, because their rows lo
 
 > [!IMPORTANT]
 > This page names every customer in the estate alongside how many of their privileged accounts are about to lose MFA. It is the single highest-value file this project produces and the least suitable for sending anywhere. `.gitignore` covers `EstateReadiness_*.html`, but that is a safety net, not a control.
+
+---
+
+## AI client narrative
+
+The assessment produces numbers. A client wants three sentences and a list of what to do. `New-EntraSmsVoiceAiNarrative.ps1` asks Claude to draft that from one assessment's summary, using your own Claude API key.
+
+```powershell
+# See exactly what would be sent, without sending it (no key needed)
+$summary = .\Get-EntraSmsVoiceMigrationImpact.ps1 -TenantProfile Contoso
+$summary | .\New-EntraSmsVoiceAiNarrative.ps1 -ShowPayload
+
+# Once per workstation: store the key, encrypted, in the default SecretManagement vault
+Install-Module Microsoft.PowerShell.SecretManagement, Microsoft.PowerShell.SecretStore -Scope CurrentUser
+Register-SecretVault -Name LocalStore -ModuleName Microsoft.PowerShell.SecretStore -DefaultVault
+Set-Secret -Name EP_ANTHROPIC_API_KEY -Secret (Read-Host -AsSecureString 'Claude API key')
+
+# Draft the summary; the stored key is found without any key parameter
+$summary | .\New-EntraSmsVoiceAiNarrative.ps1 -OutputPath .\reports\Contoso\Narrative.html
+```
+
+The key is looked up in this order: the secret named by `-ApiKeyName`, the `EP_ANTHROPIC_API_KEY` environment variable (for a one-off key in this session), then a secret named `EP_ANTHROPIC_API_KEY` in the default vault. A locked vault counts as no stored key; `Unlock-SecretStore` opens it for the session.
+
+This is the one script in the project that sends anything to a third party, and it does so only when you run it. Nothing else calls it, and it never contacts Microsoft Graph.
+
+**What leaves the workstation** is a fixed list of counts, yes/no flags, policy state words (`enabled`, `migrationInProgress`) and two dates cut to the day, copied field by field from the summary. Names never go: not users, groups, Conditional Access policies, authentication strengths, domains, file paths or the tenant ID. A field added to the summary later stays home until somebody adds it to the list on purpose, and a value that is not what its field promises (text in a count, a sentence in a state) goes as `null`. `-ShowPayload` prints the request body, so you can show a client what was shared.
+
+**What comes back** is checked before it is used. A reply that was refused, cut off, or missing a field fails the run and writes nothing. Every next step must name the figure it acts on, and the page prints that figure from the tool's own numbers rather than from the model's prose. Everything the model wrote is HTML-encoded. The page opens with *AI-drafted from aggregate counts. Review before sending.*, because it is: the model knows only the counts, and the rules it is given (null is not assessed, registered is not used, no "ready" or "compliant") are instructions, not guarantees.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `-InputObject` | object | pipeline | The assessment summary. Per-user rows from `-PassThru` can come along; they are ignored. |
+| `-OutputPath` | string | — | The HTML file to write. Required unless `-ShowPayload`. |
+| `-ApiKeyName` | string | — | A [SecretManagement](https://learn.microsoft.com/powershell/utility-modules/secretmanagement/overview) secret holding the key. Without it the key comes from `EP_ANTHROPIC_API_KEY`, then from a default-vault secret of that name. |
+| `-ShowPayload` | switch | off | Print the request body and send nothing. |
+| `-Now` | datetime | today | The date the draft is written as of. |
+| `-SkipAclHardening` | switch | off | Leave the file's permissions alone. See [Security](#security). |
+| `-PassThru` | switch | off | Also return the parsed narrative. |
+
+The key is read under the name `EP_ANTHROPIC_API_KEY`, as a variable or a vault secret, and never under the generic `ANTHROPIC_API_KEY`, so a key exported for another tool is not used, or billed, here. It is never written to the console, a file or an error message. API usage is billed to the key's Anthropic account.
 
 ---
 

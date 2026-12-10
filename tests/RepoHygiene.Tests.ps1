@@ -22,6 +22,7 @@ BeforeAll {
         '_Tickets\.csv$'
         '_SmsVoiceUsers_NoPasskey\.csv$'
         '_NoPasskey_Nonprivileged\.csv$'
+        '_CampaignGroup_Import\.csv$'
         '_TicketHistory\.json$'
         '^TicketHistory\.json$'
         # Passkey campaign: the audience and its excluded list name every active user; the
