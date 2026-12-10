@@ -233,6 +233,12 @@ function Invoke-MgGraphRequest {
             [PSCustomObject]@{ id='ca-2'; displayName='Phone approvals for finance'; state='enabled'; conditions=$allApps
                 grantControls=[PSCustomObject]@{ builtInControls=@()
                     authenticationStrength=[PSCustomObject]@{ id='s-phone-only'; displayName='Phone transfer approvals' } } }
+            # The same phone-only strength under "require one of" beside a compliant device:
+            # the device satisfies the policy alone, so it is listed apart, never counted as
+            # a policy a passkey cannot get past.
+            [PSCustomObject]@{ id='ca-2b'; displayName='Phone approvals or compliant device'; state='enabled'; conditions=$allApps
+                grantControls=[PSCustomObject]@{ operator='OR'; builtInControls=@('compliantDevice')
+                    authenticationStrength=[PSCustomObject]@{ id='s-phone-only'; displayName='Phone transfer approvals' } } }
             # Report-only enforces nothing and must not count as enforcement.
             [PSCustomObject]@{ id='ca-3'; displayName='Old MFA pilot'; state='enabledForReportingButNotEnforced'; conditions=$allApps
                 grantControls=[PSCustomObject]@{ builtInControls=@('mfa') } }
@@ -857,8 +863,8 @@ Describe 'A default run against a stubbed tenant' {
     }
 
     It 'counts only enforcing CA policies as MFA enforcement' {
-        # Report-only enforces nothing, and a block grant is not MFA. Two remain.
-        $script:Summary.CaMfaPoliciesEnabled | Should -Be 2
+        # Report-only enforces nothing, and a block grant is not MFA. Three remain.
+        $script:Summary.CaMfaPoliciesEnabled | Should -Be 3
         $script:Summary.CaPoliciesRequiringMfa | Should -Match 'Require MFA for all users \[enabled\]'
         $script:Summary.CaPoliciesRequiringMfa | Should -Match 'Old MFA pilot \[enabledForReportingButNotEnforced\]'
         $script:Summary.CaPoliciesRequiringMfa | Should -Not -Match 'Block legacy auth'
@@ -868,7 +874,8 @@ Describe 'A default run against a stubbed tenant' {
         # The state is part of the value. Without it a disabled or report-only policy on a
         # retiring-only strength read as a live lockout path.
         $script:Summary.CaPoliciesOnSmsVoiceStrength |
-            Should -Be "Phone approvals for finance [enabled] via strength 'Phone transfer approvals'"
+            Should -Be ("Phone approvals for finance [enabled] via strength 'Phone transfer approvals' | " +
+                "Phone approvals or compliant device [enabled] via strength 'Phone transfer approvals'")
     }
 
     It 'names an enabled CA block on security-info registration, with its scope and condition' {
@@ -900,6 +907,15 @@ Describe 'A default run against a stubbed tenant' {
         $script:Summary.CaPhoneNotPasskeyStrengthEnabled | Should -Be 1
         $script:StdOut | Should -Match 'Passkey does not satisfy: 1 enabled policy requires a strength that accepts SMS/voice but not a passkey'
         $script:StdOut | Should -Match 'concept-sms-voice-retirement-experience'
+    }
+
+    It 'lists a phone-not-passkey strength offered beside another control apart, without counting it' {
+        # "Require one of" with a compliant device: the device alone satisfies the policy, so
+        # calling it a blocker would tell a technician to rewrite a strength that is not
+        # stopping anyone who meets the other control.
+        $script:Summary.CaPhoneNotPasskeyStrengthEnabled | Should -Be 1
+        $script:StdOut | Should -Match "Passkey does not satisfy, but another control does: 1 enabled policy requires one of a phone-not-passkey strength or another grant control: Phone approvals or compliant device via strength 'Phone transfer approvals' or compliantDevice"
+        $script:StdOut | Should -Not -Match "Passkey does not satisfy: [^\r\n]*Phone approvals or compliant device"
     }
 }
 

@@ -986,11 +986,25 @@ function Get-ConditionalAccessMfaReport {
         $strength = Get-PropertyValue $grant 'authenticationStrength'
         if (($builtIn -notcontains 'mfa') -and (-not $strength)) { continue }
 
+        # Under "Require one of the selected controls" (operator OR) any other selected
+        # control satisfies the policy on its own -- a compliant device gets a user through a
+        # phone-only strength without the strength. Such a strength is optional, and a
+        # policy built on it must not be reported as one a passkey cannot get past.
+        # A missing operator is read as AND, the Conditional Access default, so an unknown
+        # leaves the policy counted as a blocker rather than cleared.
+        #   https://learn.microsoft.com/entra/identity/conditional-access/concept-conditional-access-grant#grant-access
+        $alternatives = @(@($builtIn | Where-Object { $_ -and $_ -ne 'mfa' }) +
+            @(if (@(Get-PropertyValue $grant 'termsOfUse' | Where-Object { $_ }).Count -gt 0) { 'termsOfUse' }) +
+            @(if (@(Get-PropertyValue $grant 'customAuthenticationFactors' | Where-Object { $_ }).Count -gt 0) { 'customAuthenticationFactors' }))
+        $anyOf = [string](Get-PropertyValue $grant 'operator') -eq 'OR'
+
         [PSCustomObject]@{
             DisplayName          = [string](Get-PropertyValue $policy 'displayName')
             State                = [string](Get-PropertyValue $policy 'state')
             AuthStrengthId       = [string](Get-PropertyValue $strength 'id')
             AuthStrengthName     = [string](Get-PropertyValue $strength 'displayName')
+            StrengthIsMandatory  = [bool]$strength -and -not ($anyOf -and $alternatives.Count -gt 0)
+            GrantAlternatives    = if ($anyOf) { $alternatives -join ', ' } else { '' }
         }
     }
     return @($findings)
@@ -3734,7 +3748,11 @@ $caOnRetiringStrength = @($caMfaPolicies | Where-Object { $_.AuthStrengthId -and
 # A phone-only user who registers a passkey still fails these, so they are the policies
 # that keep someone blocked after doing what the campaign asked.
 $phoneNotPasskeyStrengthIds = @($authStrengthFindings | Where-Object AllowsPhoneNotPasskey | ForEach-Object { $_.Id })
-$caOnPhoneNotPasskeyStrength = @($caOnRetiringStrength | Where-Object { $_.AuthStrengthId -in $phoneNotPasskeyStrengthIds })
+$caOnPhoneNotPasskeyAny = @($caOnRetiringStrength | Where-Object { $_.AuthStrengthId -in $phoneNotPasskeyStrengthIds })
+# Only a strength the policy cannot be satisfied without keeps a passkey user blocked. One
+# offered beside another control under "require one of" is listed apart, not counted.
+$caOnPhoneNotPasskeyStrength = @($caOnPhoneNotPasskeyAny | Where-Object StrengthIsMandatory)
+$caOnPhoneNotPasskeyOptional = @($caOnPhoneNotPasskeyAny | Where-Object { -not $_.StrengthIsMandatory })
 
 # Enabled policies that block the registration page outright or under a condition. The
 # count the sweep carries: above zero means some no-passkey users may never see the nudge.
@@ -4698,6 +4716,15 @@ if ($null -ne $summary.CaPhoneNotPasskeyStrengthEnabled -and $summary.CaPhoneNot
     Write-Host "  Passkey does not satisfy: $($summary.CaPhoneNotPasskeyStrengthEnabled) enabled polic$(if ($summary.CaPhoneNotPasskeyStrengthEnabled -eq 1) { 'y requires a strength that accepts' } else { 'ies require strengths that accept' }) SMS/voice but not a passkey (FIDO2): $names." -ForegroundColor Red
     Write-Host '    Registering a passkey does not satisfy these. Add passkeys (FIDO2) to the strength, after review, or the users they cover stay blocked after registering.' -ForegroundColor Yellow
     Write-Host '    https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-experience' -ForegroundColor Cyan
+}
+if ($caReadable -and $authStrengthsReadable) {
+    $optionalEnabled = @($caOnPhoneNotPasskeyOptional | Where-Object State -eq 'enabled')
+    if ($optionalEnabled.Count -gt 0) {
+        $names = ConvertTo-ConsoleSafeText (@($optionalEnabled |
+                ForEach-Object { "$($_.DisplayName) via strength '$($_.AuthStrengthName)' or $($_.GrantAlternatives)" }) -join ' | ')
+        Write-Host "  Passkey does not satisfy, but another control does: $($optionalEnabled.Count) enabled polic$(if ($optionalEnabled.Count -eq 1) { 'y requires' } else { 'ies require' }) one of a phone-not-passkey strength or another grant control: $names." -ForegroundColor Yellow
+        Write-Host '    Not counted above. A user who meets the other control gets through; one who cannot, and holds only a passkey, does not.' -ForegroundColor Yellow
+    }
 }
 
 Write-Host "`n2026-09-01  Passkey auto-enablement and registration nudge $(if ($assessmentStartUtc -lt [datetime]'2026-09-01') { 'begins' } else { 'began - already in effect' })." -ForegroundColor Yellow

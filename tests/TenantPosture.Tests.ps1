@@ -44,10 +44,12 @@ BeforeAll {
     }
 
     function New-CaPolicy {
-        param([string]$Name, [string]$State = 'enabled', [string[]]$BuiltIn = @(), $Strength = $null)
+        param([string]$Name, [string]$State = 'enabled', [string[]]$BuiltIn = @(), $Strength = $null,
+            [string]$Operator = 'AND', [string[]]$TermsOfUse = @())
         [PSCustomObject]@{
             displayName = $Name; state = $State
-            grantControls = [PSCustomObject]@{ builtInControls = $BuiltIn; authenticationStrength = $Strength }
+            grantControls = [PSCustomObject]@{ operator = $Operator; builtInControls = $BuiltIn
+                authenticationStrength = $Strength; termsOfUse = $TermsOfUse }
         }
     }
 }
@@ -295,6 +297,42 @@ Describe 'Get-ConditionalAccessMfaReport' {
         $findings = @(Get-ConditionalAccessMfaReport -Policies $policies)
         $findings[0].AuthStrengthId | Should -Be 's-1'
         $findings[0].AuthStrengthName | Should -Be 'Phone only'
+    }
+
+    It 'marks a strength as mandatory when it is the only grant control' {
+        $policy = New-CaPolicy -Name 'Strength only' -Operator 'OR' -Strength ([PSCustomObject]@{ id = 's-1'; displayName = 'Phone only' })
+        (@(Get-ConditionalAccessMfaReport -Policies @($policy)))[0].StrengthIsMandatory | Should -BeTrue
+    }
+
+    It 'marks a strength as mandatory when every selected control is required' {
+        $policy = New-CaPolicy -Name 'Strength and device' -Operator 'AND' -BuiltIn @('compliantDevice') `
+            -Strength ([PSCustomObject]@{ id = 's-1'; displayName = 'Phone only' })
+        (@(Get-ConditionalAccessMfaReport -Policies @($policy)))[0].StrengthIsMandatory | Should -BeTrue
+    }
+
+    It 'does not mark a strength mandatory when "require one of" offers another control' {
+        # A compliant device satisfies this policy without the strength, so registering a
+        # passkey is not the only way through and the policy must not be called a blocker.
+        $policy = New-CaPolicy -Name 'Strength or device' -Operator 'OR' -BuiltIn @('compliantDevice') `
+            -Strength ([PSCustomObject]@{ id = 's-1'; displayName = 'Phone only' })
+        $finding = (@(Get-ConditionalAccessMfaReport -Policies @($policy)))[0]
+        $finding.StrengthIsMandatory | Should -BeFalse
+        $finding.GrantAlternatives | Should -Be 'compliantDevice'
+    }
+
+    It 'counts terms of use as an alternative under "require one of"' {
+        $policy = New-CaPolicy -Name 'Strength or ToU' -Operator 'or' -TermsOfUse @('tou-1') `
+            -Strength ([PSCustomObject]@{ id = 's-1'; displayName = 'Phone only' })
+        $finding = (@(Get-ConditionalAccessMfaReport -Policies @($policy)))[0]
+        $finding.StrengthIsMandatory | Should -BeFalse
+        $finding.GrantAlternatives | Should -Be 'termsOfUse'
+    }
+
+    It 'treats a missing operator as AND, the Conditional Access default' {
+        $policy = [PSCustomObject]@{ displayName = 'No operator'; state = 'enabled'
+            grantControls = [PSCustomObject]@{ builtInControls = @('compliantDevice')
+                authenticationStrength = [PSCustomObject]@{ id = 's-1'; displayName = 'Phone only' } } }
+        (@(Get-ConditionalAccessMfaReport -Policies @($policy)))[0].StrengthIsMandatory | Should -BeTrue
     }
 
     It 'keeps a report-only policy with its state visible, because it enforces nothing' {
