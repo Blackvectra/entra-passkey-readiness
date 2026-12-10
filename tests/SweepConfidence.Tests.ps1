@@ -236,53 +236,40 @@ Describe 'The README documents every sweep summary column' {
     # The README's sweep column table is what a technician reads to interpret the estate
     # CSV. Columns were added to $columns without a row there, which left the privilege and
     # no-passkey counts undocumented; this keeps the two in step in both directions.
+    # Both lists are built at discovery, because each test case is one column name.
 
     BeforeDiscovery {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PSScriptRoot '..' 'Invoke-EntraSmsVoiceSweep.ps1'), [ref]$null, [ref]$null)
-        $assignment = $ast.FindAll({
-                $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-                $args[0].Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                $args[0].Left.VariablePath.UserPath -eq 'columns'
-            }, $true) | Select-Object -First 1
-        $script:DiscoveredSweepColumns = @([scriptblock]::Create($assignment.Right.Extent.Text).Invoke())
-    }
-
-    BeforeAll {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-            (Get-SweepScriptPath), [ref]$null, [ref]$null)
-        $assignment = $ast.FindAll({
-                $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-                $args[0].Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                $args[0].Left.VariablePath.UserPath -eq 'columns'
-            }, $true) | Select-Object -First 1
-        $script:DocColumns = @([scriptblock]::Create($assignment.Right.Extent.Text).Invoke())
+        . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+        $script:WrittenColumns = @(Get-ScriptArrayVariable -Path (Get-SweepScriptPath) -Name 'columns')
 
         $readme = @(Get-Content -LiteralPath (Join-Path (Split-Path -Parent (Get-SweepScriptPath)) 'README.md'))
         $start = [array]::IndexOf($readme, '#### Sweep summary columns')
         # The table is the first run of '|' lines after the heading, minus its two header lines.
         $rows = [System.Collections.Generic.List[string]]::new()
-        foreach ($line in $readme[($start + 1)..($readme.Count - 1)]) {
-            if ($line.StartsWith('|')) { $rows.Add($line) }
-            elseif ($rows.Count -gt 0) { break }
+        if ($start -ge 0) {
+            foreach ($line in $readme[($start + 1)..($readme.Count - 1)]) {
+                if ($line.StartsWith('|')) { $rows.Add($line) }
+                elseif ($rows.Count -gt 0) { break }
+            }
         }
-        $script:TableFound = $start -ge 0 -and $rows.Count -gt 2
-        # A row may document several columns at once (`Critical` / `High` / ...).
-        $script:DocTableColumns = @(foreach ($row in ($rows | Select-Object -Skip 2)) {
+        # A row may document several columns at once (`Critical` / `High` / ...); only the
+        # first cell counts, so a column named in another row's meaning is not mistaken for one.
+        $script:DocumentedColumns = @(foreach ($row in ($rows | Select-Object -Skip 2)) {
                 $cell = ($row -split '\|')[1]
-                foreach ($match in [regex]::Matches($cell, '`([A-Za-z]+)`')) { $match.Groups[1].Value }
+                foreach ($match in [regex]::Matches($cell, '`([A-Za-z0-9_]+)`')) { $match.Groups[1].Value }
             })
     }
 
-    It 'finds the table under its heading' {
-        $script:TableFound | Should -BeTrue
+    It 'finds the table under its heading' -ForEach @(@{ Documented = $script:DocumentedColumns }) {
+        # Without this, a moved heading would leave the reverse direction with no cases.
+        $Documented.Count | Should -BeGreaterThan 0
     }
 
-    It 'has a row naming <_>' -ForEach $script:DiscoveredSweepColumns {
-        $script:DocTableColumns | Should -Contain $_
+    It 'has a row naming <Name>' -ForEach @($script:WrittenColumns | ForEach-Object { @{ Name = $_; Documented = $script:DocumentedColumns } }) {
+        $Documented | Should -Contain $Name
     }
 
-    It 'names no column the sweep does not write' {
-        foreach ($name in $script:DocTableColumns) { $script:DocColumns | Should -Contain $name }
+    It 'documents <Name>, which the sweep writes' -ForEach @($script:DocumentedColumns | ForEach-Object { @{ Name = $_; Written = $script:WrittenColumns } }) {
+        $Written | Should -Contain $Name
     }
 }
