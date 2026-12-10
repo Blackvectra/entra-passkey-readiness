@@ -875,7 +875,15 @@ Describe 'A default run against a stubbed tenant' {
         # retiring-only strength read as a live lockout path.
         $script:Summary.CaPoliciesOnSmsVoiceStrength |
             Should -Be ("Phone approvals for finance [enabled] via strength 'Phone transfer approvals' | " +
-                "Phone approvals or compliant device [enabled] via strength 'Phone transfer approvals'")
+                "Phone approvals or compliant device [enabled] via strength 'Phone transfer approvals' or compliantDevice")
+    }
+
+    It 'separates a retiring strength offered beside another control from one the policy cannot do without' {
+        # Under "require one of", a compliant device satisfies the policy on its own, so the
+        # strength retiring does not start failing anyone who has one. The yellow line counts
+        # only policies that cannot be met without the strength; the other is named apart.
+        $script:StdOut | Should -Match "Conditional Access: 1 enabled policy grants through an SMS/voice-permitting strength: Phone approvals for finance via strength 'Phone transfer approvals'\."
+        $script:StdOut | Should -Match "1 more enabled policy offers such a strength beside another control: Phone approvals or compliant device via strength 'Phone transfer approvals' or compliantDevice"
     }
 
     It 'names an enabled CA block on security-info registration, with its scope and condition' {
