@@ -25,8 +25,9 @@
 
 .PARAMETER ApiKeyName
     The name of a SecretManagement secret holding a Claude API key. Without it the key is read
-    from the EP_ANTHROPIC_API_KEY environment variable. The generic ANTHROPIC_API_KEY is never
-    read, so a key set for another tool is not used, or billed, by this one.
+    from the EP_ANTHROPIC_API_KEY environment variable, then from a secret of that same name in
+    the default SecretManagement vault. The generic ANTHROPIC_API_KEY is never read, from
+    either place, so a key set for another tool is not used, or billed, by this one.
 
 .PARAMETER ShowPayload
     Print the exact request body that would be sent, and send nothing. No key is needed.
@@ -460,8 +461,23 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
   registration nudge, so above zero means the campaign may not reach everyone.
 - CaPhoneNotPasskeyStrengthEnabled: enabled Conditional Access policies that require a sign-in
   strength a phone meets and a passkey does not. Registering a passkey does not satisfy them.
+- EnabledUsersAssessed: enabled user accounts. Enabled is not active: some have never signed in.
+- MigrationCandidates: users in scope of the SMS or voice policy, holding a phone method, or on
+  legacy per-user MFA. In scope is not the same as using a phone, so never say they all "use"
+  phone codes or "need to move".
+- CaMfaPoliciesEnabled: enabled Conditional Access policies that require MFA.
+  LegacyPerUserMfaInForce: users with the older per-user MFA setting on. When
+  CaMfaPoliciesEnabled is 0, MFA may not be required for most users at all, which matters more
+  than the retirement: lead the headline and the first action with it, and add the caveat
+  "Security defaults were not assessed" (they would also require MFA; this data cannot show them).
 
 Rules, all mandatory:
+- Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero. Without
+  such a policy it may be the only MFA those users have; the step is to require MFA with a
+  Conditional Access policy that covers them first, and only then retire per-user MFA.
+- When a flag shows a check did not complete, say it did not complete and what it withheld, and
+  never give a cause, a permission or a fix the data does not state.
+- Call user accounts enabled, never "active".
 - null means "not assessed". Never treat it as zero, and say it was not assessed if it matters.
 - Every number you use must appear in the data, and you say in plain words whom it counts.
   Never print a field name in the text; the page shows each action's field and figure itself.
@@ -528,8 +544,19 @@ Rules, all mandatory:
             if (-not $key) { throw "The secret '$ApiKeyName' is empty or was not found." }
             return [string]$key
         }
+        # A key set for this session wins over the stored one: it is the more deliberate choice.
         if ($env:EP_ANTHROPIC_API_KEY) { return $env:EP_ANTHROPIC_API_KEY }
-        throw 'No Claude API key. Set the EP_ANTHROPIC_API_KEY environment variable, or pass -ApiKeyName with a SecretManagement secret. Run with -ShowPayload to see what would be sent without one.'
+
+        # Then the default vault, under the same project-specific name, so the key can be
+        # stored once (encrypted) instead of typed or left in a plain-text user variable. A
+        # missing secret, a locked vault and an absent module all mean "no stored key" here;
+        # none of their errors carries the secret, and none is surfaced in case one ever did.
+        if (Get-Command -Name Get-Secret -ErrorAction SilentlyContinue) {
+            $key = $null
+            try { $key = Get-Secret -Name 'EP_ANTHROPIC_API_KEY' -AsPlainText -ErrorAction Stop } catch { $key = $null }
+            if ($key) { return [string]$key }
+        }
+        throw 'No Claude API key. Store one once with Set-Secret -Name EP_ANTHROPIC_API_KEY (Microsoft.PowerShell.SecretManagement), set the EP_ANTHROPIC_API_KEY environment variable, or pass -ApiKeyName. If the secret is stored, the vault may be locked: run Unlock-SecretStore. Run with -ShowPayload to see what would be sent without one.'
     }
 
     function Invoke-ClaudeMessage {

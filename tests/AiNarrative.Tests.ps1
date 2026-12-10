@@ -258,6 +258,27 @@ Describe 'New-NarrativeRequestBody' {
     It 'opts into the server-side refusal fallback' {
         $script:Body.fallbacks | Should -Be 'default'
     }
+
+    # Each rule below was added after a live draft got it wrong. The prompt cannot guarantee
+    # the model obeys; these pin that the rule is at least stated.
+    It 'tells the model a tenant with no Conditional Access MFA policy is the lead finding' {
+        $script:Body.system | Should -Match 'CaMfaPoliciesEnabled'
+        $script:Body.system | Should -Match 'Security defaults were not assessed'
+    }
+
+    It 'forbids advising that legacy per-user MFA be turned off without a Conditional Access policy in place' {
+        # On a tenant with no CA MFA policy, per-user MFA may be the only MFA anybody has.
+        $script:Body.system | Should -Match 'Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero'
+    }
+
+    It 'forbids inventing a cause for a check that did not complete' {
+        $script:Body.system | Should -Match 'never give a cause'
+    }
+
+    It 'names enabled accounts as enabled, not active, and scope as scope' {
+        $script:Body.system | Should -Match 'enabled, never "active"'
+        $script:Body.system | Should -Match 'MigrationCandidates'
+    }
 }
 
 Describe 'ConvertFrom-NarrativeResponse' {
@@ -338,6 +359,31 @@ Describe 'Get-NarrativeApiKey' {
         function Get-Secret { param($Name, [switch]$AsPlainText) if ($Name -eq 'claude' -and $AsPlainText) { 'sk-test-vault' } }
         Get-NarrativeApiKey -ApiKeyName 'claude' | Should -Be 'sk-test-vault'
     }
+
+    It 'falls back to the vault secret EP_ANTHROPIC_API_KEY when the variable is unset' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { param($Name, [switch]$AsPlainText) if ($Name -ceq 'EP_ANTHROPIC_API_KEY' -and $AsPlainText) { 'sk-test-default-vault' } }
+        Get-NarrativeApiKey | Should -Be 'sk-test-default-vault'
+    }
+
+    It 'prefers the environment variable over the default vault secret' {
+        # A key set for this session is a deliberate choice; the stored one is the standing default.
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-ep'
+        function Get-Secret { 'sk-test-default-vault' }
+        Get-NarrativeApiKey | Should -Be 'sk-test-ep'
+    }
+
+    It 'treats a missing or locked vault secret as no key, and says where to put one' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { throw 'The secret EP_ANTHROPIC_API_KEY was not found.' }
+        { Get-NarrativeApiKey } | Should -Throw '*Set-Secret -Name EP_ANTHROPIC_API_KEY*'
+    }
+
+    It 'never reads a generic ANTHROPIC_API_KEY secret from the vault' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { param($Name) if ($Name -eq 'ANTHROPIC_API_KEY') { 'sk-test-generic' } else { throw 'not found' } }
+        { Get-NarrativeApiKey } | Should -Throw '*EP_ANTHROPIC_API_KEY*'
+    }
 }
 
 Describe 'The script end to end, with the API mocked' {
@@ -385,6 +431,9 @@ Describe 'The script end to end, with the API mocked' {
 
     It 'stops before any request when no key is set, and names where to put one' {
         $env:EP_ANTHROPIC_API_KEY = $null
+        # Stands in for the default vault, so a key stored on the machine running the tests
+        # cannot turn this into a passing request.
+        function Get-Secret { throw 'not found' }
         Mock Invoke-RestMethod { throw 'no request expected' }
         { New-FixtureSummary | & $script:NarrativePath -OutputPath (Join-Path $script:Out 'nokey.html') -SkipAclHardening -Now $script:Now 6>$null } |
             Should -Throw '*EP_ANTHROPIC_API_KEY*'

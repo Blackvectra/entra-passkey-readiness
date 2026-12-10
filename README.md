@@ -532,18 +532,20 @@ Producing the list is read-only. Creating and populating the group stays a delib
 
 ### The no-passkey exports
 
-Two files, written beside the assessment CSV on every run where privilege discovery completes. If any role or PIM read is refused, neither is written and their summary counts are blank rather than zero:
+Three files, written beside the assessment CSV on every run where privilege discovery completes. If any role or PIM read is refused, none is written and their summary counts are blank rather than zero:
 
 ```powershell
 .\Get-EntraSmsVoiceMigrationImpact.ps1 -CustomerName 'Contoso' -OutputPath C:\Reports\Contoso.csv
 # -> C:\Reports\Contoso_NoPasskey_Nonprivileged.csv    known, enabled, in-scope nonprivileged users without a registered passkey
 # -> C:\Reports\Contoso_SmsVoiceUsers_NoPasskey.csv     the subset who also hold a phone method
+# -> C:\Reports\Contoso_CampaignGroup_Import.csv       the licensed users from the first file, ready to upload into a group
 ```
 
 | File | Answers |
 |---|---|
 | `_NoPasskey_Nonprivileged.csv` | **The actionable size of the passkey rollout.** Known, enabled, in-scope nonprivileged users without a registered passkey. It is **not** everyone without a passkey: users with unknown registration status (`UsersMissingFromReport`), privileged users (the omitted counts) and users excluded by `-ExcludeUpnPattern` are outside it, and each stays visible in the assessment CSV and the summary. |
 | `_SmsVoiceUsers_NoPasskey.csv` | **Who the registration campaign should target first.** The subset of the above who also hold a retiring SMS or voice method. |
+| `_CampaignGroup_Import.csv` | **The campaign group, ready to upload.** The licensed users from `_NoPasskey_Nonprivileged.csv`, as object IDs under the one header line Entra's [Import members](https://learn.microsoft.com/entra/identity/users/groups-bulk-import-members) template uses. Upload it as-is: Group > Members > Bulk operations > Import members. Users with no license (shared mailboxes, room and service accounts) are left off and counted in `CampaignGroupUnlicensedOmitted`; users whose license state Graph did not return are left off and counted in `CampaignGroupLicenseUnknownOmitted`. To leave out other users too, use `-ExcludeUpnPattern`, which removes them from all three files. |
 
 The second is a **strict subset** of the first. A user with no phone number and no passkey is in the first file and not the second, and still needs a passkey — so never read the SMS/voice file as the whole no-passkey population.
 
@@ -935,10 +937,16 @@ The assessment produces numbers. A client wants three sentences and a list of wh
 $summary = .\Get-EntraSmsVoiceMigrationImpact.ps1 -TenantProfile Contoso
 $summary | .\New-EntraSmsVoiceAiNarrative.ps1 -ShowPayload
 
-# Draft the summary
-$env:EP_ANTHROPIC_API_KEY = '<your key>'   # or -ApiKeyName with a SecretManagement vault
+# Once per workstation: store the key, encrypted, in the default SecretManagement vault
+Install-Module Microsoft.PowerShell.SecretManagement, Microsoft.PowerShell.SecretStore -Scope CurrentUser
+Register-SecretVault -Name LocalStore -ModuleName Microsoft.PowerShell.SecretStore -DefaultVault
+Set-Secret -Name EP_ANTHROPIC_API_KEY -Secret (Read-Host -AsSecureString 'Claude API key')
+
+# Draft the summary; the stored key is found without any key parameter
 $summary | .\New-EntraSmsVoiceAiNarrative.ps1 -OutputPath .\reports\Contoso\Narrative.html
 ```
+
+The key is looked up in this order: the secret named by `-ApiKeyName`, the `EP_ANTHROPIC_API_KEY` environment variable (for a one-off key in this session), then a secret named `EP_ANTHROPIC_API_KEY` in the default vault. A locked vault counts as no stored key; `Unlock-SecretStore` opens it for the session.
 
 This is the one script in the project that sends anything to a third party, and it does so only when you run it. Nothing else calls it, and it never contacts Microsoft Graph.
 
@@ -950,13 +958,13 @@ This is the one script in the project that sends anything to a third party, and 
 |---|---|---|---|
 | `-InputObject` | object | pipeline | The assessment summary. Per-user rows from `-PassThru` can come along; they are ignored. |
 | `-OutputPath` | string | — | The HTML file to write. Required unless `-ShowPayload`. |
-| `-ApiKeyName` | string | — | A [SecretManagement](https://learn.microsoft.com/powershell/utility-modules/secretmanagement/overview) secret holding the key. Without it the key comes from `EP_ANTHROPIC_API_KEY`. |
+| `-ApiKeyName` | string | — | A [SecretManagement](https://learn.microsoft.com/powershell/utility-modules/secretmanagement/overview) secret holding the key. Without it the key comes from `EP_ANTHROPIC_API_KEY`, then from a default-vault secret of that name. |
 | `-ShowPayload` | switch | off | Print the request body and send nothing. |
 | `-Now` | datetime | today | The date the draft is written as of. |
 | `-SkipAclHardening` | switch | off | Leave the file's permissions alone. See [Security](#security). |
 | `-PassThru` | switch | off | Also return the parsed narrative. |
 
-The key is read from `EP_ANTHROPIC_API_KEY` and never from the generic `ANTHROPIC_API_KEY`, so a key exported for another tool is not used, or billed, here. It is never written to the console, a file or an error message. API usage is billed to the key's Anthropic account.
+The key is read under the name `EP_ANTHROPIC_API_KEY`, as a variable or a vault secret, and never under the generic `ANTHROPIC_API_KEY`, so a key exported for another tool is not used, or billed, here. It is never written to the console, a file or an error message. API usage is billed to the key's Anthropic account.
 
 ---
 
