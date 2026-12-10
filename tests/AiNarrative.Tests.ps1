@@ -338,6 +338,31 @@ Describe 'Get-NarrativeApiKey' {
         function Get-Secret { param($Name, [switch]$AsPlainText) if ($Name -eq 'claude' -and $AsPlainText) { 'sk-test-vault' } }
         Get-NarrativeApiKey -ApiKeyName 'claude' | Should -Be 'sk-test-vault'
     }
+
+    It 'falls back to the vault secret EP_ANTHROPIC_API_KEY when the variable is unset' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { param($Name, [switch]$AsPlainText) if ($Name -ceq 'EP_ANTHROPIC_API_KEY' -and $AsPlainText) { 'sk-test-default-vault' } }
+        Get-NarrativeApiKey | Should -Be 'sk-test-default-vault'
+    }
+
+    It 'prefers the environment variable over the default vault secret' {
+        # A key set for this session is a deliberate choice; the stored one is the standing default.
+        $env:EP_ANTHROPIC_API_KEY = 'sk-test-ep'
+        function Get-Secret { 'sk-test-default-vault' }
+        Get-NarrativeApiKey | Should -Be 'sk-test-ep'
+    }
+
+    It 'treats a missing or locked vault secret as no key, and says where to put one' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { throw 'The secret EP_ANTHROPIC_API_KEY was not found.' }
+        { Get-NarrativeApiKey } | Should -Throw '*Set-Secret -Name EP_ANTHROPIC_API_KEY*'
+    }
+
+    It 'never reads a generic ANTHROPIC_API_KEY secret from the vault' {
+        $env:EP_ANTHROPIC_API_KEY = $null
+        function Get-Secret { param($Name) if ($Name -eq 'ANTHROPIC_API_KEY') { 'sk-test-generic' } else { throw 'not found' } }
+        { Get-NarrativeApiKey } | Should -Throw '*EP_ANTHROPIC_API_KEY*'
+    }
 }
 
 Describe 'The script end to end, with the API mocked' {
@@ -385,6 +410,9 @@ Describe 'The script end to end, with the API mocked' {
 
     It 'stops before any request when no key is set, and names where to put one' {
         $env:EP_ANTHROPIC_API_KEY = $null
+        # Stands in for the default vault, so a key stored on the machine running the tests
+        # cannot turn this into a passing request.
+        function Get-Secret { throw 'not found' }
         Mock Invoke-RestMethod { throw 'no request expected' }
         { New-FixtureSummary | & $script:NarrativePath -OutputPath (Join-Path $script:Out 'nokey.html') -SkipAclHardening -Now $script:Now 6>$null } |
             Should -Throw '*EP_ANTHROPIC_API_KEY*'

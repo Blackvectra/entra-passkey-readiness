@@ -935,10 +935,16 @@ The assessment produces numbers. A client wants three sentences and a list of wh
 $summary = .\Get-EntraSmsVoiceMigrationImpact.ps1 -TenantProfile Contoso
 $summary | .\New-EntraSmsVoiceAiNarrative.ps1 -ShowPayload
 
-# Draft the summary
-$env:EP_ANTHROPIC_API_KEY = '<your key>'   # or -ApiKeyName with a SecretManagement vault
+# Once per workstation: store the key, encrypted, in the default SecretManagement vault
+Install-Module Microsoft.PowerShell.SecretManagement, Microsoft.PowerShell.SecretStore -Scope CurrentUser
+Register-SecretVault -Name LocalStore -ModuleName Microsoft.PowerShell.SecretStore -DefaultVault
+Set-Secret -Name EP_ANTHROPIC_API_KEY -Secret (Read-Host -AsSecureString 'Claude API key')
+
+# Draft the summary; the stored key is found without any key parameter
 $summary | .\New-EntraSmsVoiceAiNarrative.ps1 -OutputPath .\reports\Contoso\Narrative.html
 ```
+
+The key is looked up in this order: the secret named by `-ApiKeyName`, the `EP_ANTHROPIC_API_KEY` environment variable (for a one-off key in this session), then a secret named `EP_ANTHROPIC_API_KEY` in the default vault. A locked vault counts as no stored key; `Unlock-SecretStore` opens it for the session.
 
 This is the one script in the project that sends anything to a third party, and it does so only when you run it. Nothing else calls it, and it never contacts Microsoft Graph.
 
@@ -950,13 +956,13 @@ This is the one script in the project that sends anything to a third party, and 
 |---|---|---|---|
 | `-InputObject` | object | pipeline | The assessment summary. Per-user rows from `-PassThru` can come along; they are ignored. |
 | `-OutputPath` | string | — | The HTML file to write. Required unless `-ShowPayload`. |
-| `-ApiKeyName` | string | — | A [SecretManagement](https://learn.microsoft.com/powershell/utility-modules/secretmanagement/overview) secret holding the key. Without it the key comes from `EP_ANTHROPIC_API_KEY`. |
+| `-ApiKeyName` | string | — | A [SecretManagement](https://learn.microsoft.com/powershell/utility-modules/secretmanagement/overview) secret holding the key. Without it the key comes from `EP_ANTHROPIC_API_KEY`, then from a default-vault secret of that name. |
 | `-ShowPayload` | switch | off | Print the request body and send nothing. |
 | `-Now` | datetime | today | The date the draft is written as of. |
 | `-SkipAclHardening` | switch | off | Leave the file's permissions alone. See [Security](#security). |
 | `-PassThru` | switch | off | Also return the parsed narrative. |
 
-The key is read from `EP_ANTHROPIC_API_KEY` and never from the generic `ANTHROPIC_API_KEY`, so a key exported for another tool is not used, or billed, here. It is never written to the console, a file or an error message. API usage is billed to the key's Anthropic account.
+The key is read under the name `EP_ANTHROPIC_API_KEY`, as a variable or a vault secret, and never under the generic `ANTHROPIC_API_KEY`, so a key exported for another tool is not used, or billed, here. It is never written to the console, a file or an error message. API usage is billed to the key's Anthropic account.
 
 ---
 

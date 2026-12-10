@@ -25,8 +25,9 @@
 
 .PARAMETER ApiKeyName
     The name of a SecretManagement secret holding a Claude API key. Without it the key is read
-    from the EP_ANTHROPIC_API_KEY environment variable. The generic ANTHROPIC_API_KEY is never
-    read, so a key set for another tool is not used, or billed, by this one.
+    from the EP_ANTHROPIC_API_KEY environment variable, then from a secret of that same name in
+    the default SecretManagement vault. The generic ANTHROPIC_API_KEY is never read, from
+    either place, so a key set for another tool is not used, or billed, by this one.
 
 .PARAMETER ShowPayload
     Print the exact request body that would be sent, and send nothing. No key is needed.
@@ -528,8 +529,19 @@ Rules, all mandatory:
             if (-not $key) { throw "The secret '$ApiKeyName' is empty or was not found." }
             return [string]$key
         }
+        # A key set for this session wins over the stored one: it is the more deliberate choice.
         if ($env:EP_ANTHROPIC_API_KEY) { return $env:EP_ANTHROPIC_API_KEY }
-        throw 'No Claude API key. Set the EP_ANTHROPIC_API_KEY environment variable, or pass -ApiKeyName with a SecretManagement secret. Run with -ShowPayload to see what would be sent without one.'
+
+        # Then the default vault, under the same project-specific name, so the key can be
+        # stored once (encrypted) instead of typed or left in a plain-text user variable. A
+        # missing secret, a locked vault and an absent module all mean "no stored key" here;
+        # none of their errors carries the secret, and none is surfaced in case one ever did.
+        if (Get-Command -Name Get-Secret -ErrorAction SilentlyContinue) {
+            $key = $null
+            try { $key = Get-Secret -Name 'EP_ANTHROPIC_API_KEY' -AsPlainText -ErrorAction Stop } catch { $key = $null }
+            if ($key) { return [string]$key }
+        }
+        throw 'No Claude API key. Store one once with Set-Secret -Name EP_ANTHROPIC_API_KEY (Microsoft.PowerShell.SecretManagement), set the EP_ANTHROPIC_API_KEY environment variable, or pass -ApiKeyName. If the secret is stored, the vault may be locked: run Unlock-SecretStore. Run with -ShowPayload to see what would be sent without one.'
     }
 
     function Invoke-ClaudeMessage {
