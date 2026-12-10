@@ -1852,6 +1852,55 @@ function ConvertTo-SafeHtml {
     return [System.Net.WebUtility]::HtmlEncode([string]$Value)
 }
 
+function Get-MfaEnforcementStatement {
+    # What this run read about MFA enforcement, in the words the client report uses. The
+    # report once kept saying per-user MFA "cannot be read" and Conditional Access "is not
+    # evaluated" after the tool had started reading both -- and on a tenant with neither in
+    # force it pointed the client at the legacy MFA portal instead of saying that nothing
+    # required MFA. Each field is read through Get-PropertyValue and is unknown when absent,
+    # so a summary that predates it keeps the old caveat rather than a claim it cannot back.
+    param([Parameter(Mandatory)]$Summary)
+
+    $checked = [string](Get-PropertyValue $Summary 'LegacyPerUserMfaChecked') -eq 'True'
+    $inForce = Get-PropertyValue $Summary 'LegacyPerUserMfaInForce'
+    $unreadable = Get-PropertyValue $Summary 'LegacyPerUserMfaUnreadable'
+    $caPolicies = Get-PropertyValue $Summary 'CaMfaPoliciesEnabled'
+
+    # Known only when the read ran, produced a count, and no user's state was unreadable:
+    # a partial read is not a measured zero.
+    $perUserKnown = $checked -and $null -ne $inForce -and "$inForce" -ne '' -and [int]("0$unreadable") -eq 0
+    $caKnown = $null -ne $caPolicies -and "$caPolicies" -ne ''
+    $perUser = if ($perUserKnown) { [int]$inForce } else { $null }
+    $ca = if ($caKnown) { [int]$caPolicies } else { $null }
+    $userWord = if ($perUser -eq 1) { 'user has' } else { 'users have' }
+    $policyWord = if ($ca -eq 1) { 'policy requires' } else { 'policies require' }
+
+    $paragraph = $null
+    if ($caKnown -and $ca -eq 0) {
+        $paragraph = if ($perUserKnown -and $perUser -eq 0) {
+            'No enabled Conditional Access policy requires MFA, and no user has legacy per-user MFA turned on. Unless security defaults are on, which this assessment does not read, a password alone may be enough to sign in. That is a wider problem than the SMS and voice retirement and the first thing to fix: require MFA with a Conditional Access policy.'
+        }
+        elseif ($perUserKnown) {
+            "No enabled Conditional Access policy requires MFA. $perUser $userWord legacy per-user MFA turned on, which may be the only MFA they have; everyone else may need only a password unless security defaults are on, which this assessment does not read. Require MFA with a Conditional Access policy first, and turn per-user MFA off only once that policy covers those users."
+        }
+        else {
+            'No enabled Conditional Access policy requires MFA, and legacy per-user MFA was not fully read on this run. Unless security defaults are on, which this assessment does not read, a password alone may be enough to sign in for some users.'
+        }
+    }
+    elseif ($caKnown -and $perUserKnown) {
+        $paragraph = "$ca enabled Conditional Access $policyWord MFA, and $perUser $userWord legacy per-user MFA turned on."
+    }
+
+    return [PSCustomObject]@{
+        PerUserChecked = $checked
+        PerUserUnreadable = [int]("0$unreadable")
+        PerUserKnown = $perUserKnown
+        PerUserInForce = $perUser
+        CaKnown = $caKnown
+        Paragraph = $paragraph
+    }
+}
+
 function Get-ExecutiveSummary {
     # Prose, generated from the same numbers as the cards. A client report that only
     # shows counts makes the reader do the interpretation, and the interpretation is the
@@ -1883,11 +1932,23 @@ function Get-ExecutiveSummary {
     $missing = & $asInt $Summary.UsersMissingFromReport
 
     $paragraphs = [System.Collections.Generic.List[string]]::new()
+    $enforcement = Get-MfaEnforcementStatement -Summary $Summary
 
     if ($candidates -eq 0) {
         $paragraphs.Add("No users resolved into SMS or voice policy scope, and no phone-based authentication methods are registered across the $assessed enabled users assessed. This tenant has no measurable exposure through the modern authentication methods policy.")
-        $paragraphs.Add('That is not the same as no exposure. Legacy per-user MFA service settings are in scope for the retirement and cannot be read by this assessment. Confirm that population in the legacy MFA portal before treating this tenant as finished.')
+        if ($enforcement.Paragraph) { $paragraphs.Add($enforcement.Paragraph) }
+        elseif ($enforcement.PerUserKnown) {
+            $paragraphs.Add("Legacy per-user MFA was read for every user on this run: $($enforcement.PerUserInForce) have it turned on.")
+        }
+        else {
+            $paragraphs.Add('That is not the same as no exposure. Legacy per-user MFA service settings are in scope for the retirement and cannot be read by this assessment. Confirm that population in the legacy MFA portal before treating this tenant as finished.')
+        }
         return $paragraphs
+    }
+
+    # Nothing requiring MFA outranks the retirement, so it goes first when it is the case.
+    if ($enforcement.CaKnown -and $enforcement.Paragraph -and $enforcement.Paragraph -like 'No enabled Conditional Access*') {
+        $paragraphs.Add($enforcement.Paragraph)
     }
 
     $blocked = $critical + $high
@@ -2105,12 +2166,43 @@ $($rowsHtml -join "`n")
 "@
     }
 
-    $findingsHtml = if ($actionable.Count -eq 0) {
+    $enforcement = Get-MfaEnforcementStatement -Summary $Summary
+    $findingsHtml = if ($actionable.Count -eq 0 -and $enforcement.PerUserKnown) {
+        "<div class=`"empty`"><strong>No Critical, High, or Moderate findings.</strong><br>Legacy per-user MFA was read for every user on this run ($($enforcement.PerUserInForce) with it turned on). Verify against the Entra portal before closing.</div>"
+    }
+    elseif ($actionable.Count -eq 0) {
         '<div class="empty"><strong>No Critical, High, or Moderate findings.</strong><br>Verify against the Entra portal, and check legacy per-user MFA service settings separately: that population is in scope for the retirement and is not readable from the Graph surface this assessment uses.</div>'
     }
     else {
         $bandSections -join "`n"
     }
+
+    # What the report says it read, taken from what the run read. Static text here once
+    # disclaimed reads the tool had since started making.
+    $moderateNote = if ($enforcement.PerUserChecked) {
+        '<li><strong>A large Moderate count means legacy per-user MFA.</strong> Those users have a phone method registered but do not resolve into modern AMP scope. They are still in scope for the retirement. This run read each user''s legacy per-user MFA state; the PerUserMfaState column in the CSV shows it.</li>'
+    } else {
+        '<li><strong>A large Moderate count means legacy per-user MFA.</strong> Those users have a phone method registered but do not resolve into modern AMP scope. They are still in scope for the retirement. This assessment cannot read legacy per-user MFA service settings; validate that population manually.</li>'
+    }
+    $caNote = if ($enforcement.CaKnown) {
+        '<li><strong>Policy scope is not effective sign-in behavior.</strong> This run read which Conditional Access policies require MFA, guard security-info registration or rely on a phone-capable strength. It does not simulate whether a given user is challenged at a given sign-in.</li>'
+    } else {
+        '<li><strong>Policy scope is not effective sign-in behavior.</strong> Conditional Access is not evaluated here. A user in AMP scope may never be challenged, and a user outside it may still be blocked by a grant control this assessment does not read.</li>'
+    }
+    $assessedExtra = @(
+        if ($enforcement.PerUserKnown) { '<li>Legacy per-user MFA state for every user (beta endpoint, read-only).</li>' }
+        elseif ($enforcement.PerUserChecked) { '<li>Legacy per-user MFA state, per user (beta endpoint, read-only), with the exceptions listed opposite.</li>' }
+        if ($enforcement.CaKnown) { '<li>Conditional Access policies that require MFA, guard security-info registration, or rely on an authentication strength.</li>' }
+    ) -join "`n"
+    $notAssessedMfa = @(
+        if ($enforcement.PerUserChecked -and $enforcement.PerUserUnreadable -gt 0) {
+            "<li>Legacy per-user MFA for $($enforcement.PerUserUnreadable) user(s) whose state could not be read. Their PerUserMfaState reads '(unreadable)'; check them in the portal.</li>"
+        }
+        elseif (-not $enforcement.PerUserKnown) { '<li>Legacy per-user MFA service settings. Reading them requires beta endpoints and broader permissions than this assessment holds.</li>' }
+        if ($enforcement.CaKnown) { '<li>Sign-in simulation. Conditional Access policies are read, but whether a given user is challenged at a given sign-in is not evaluated.</li>' }
+        else { '<li>Conditional Access. Policy scope is not the same as being challenged at sign-in.</li>' }
+        '<li>Security defaults. When on, they also require MFA; this assessment does not read them.</li>'
+    ) -join "`n"
 
     $html = @"
 <!DOCTYPE html>
@@ -2406,8 +2498,8 @@ $findingsHtml
 <ul>
 <li><strong>Critical rows are individual work.</strong> Privileged accounts that cannot satisfy MFA after retirement. Register a FIDO2 key or platform passkey and verify with a real test sign-in. Check emergency-access accounts specifically; they are the ones most likely to have a phone number attached that nobody has looked at in a year.</li>
 <li><strong>Register the new method before removing the phone method.</strong> Doing it in the other order creates the lockout you are working to prevent.</li>
-<li><strong>A large Moderate count means legacy per-user MFA.</strong> Those users have a phone method registered but do not resolve into modern AMP scope. They are still in scope for the retirement. This assessment cannot read legacy per-user MFA service settings; validate that population manually.</li>
-<li><strong>Policy scope is not effective sign-in behavior.</strong> Conditional Access is not evaluated here. A user in AMP scope may never be challenged, and a user outside it may still be blocked by a grant control this assessment does not read.</li>
+$moderateNote
+$caNote
 <li><strong>Guests follow a separate Microsoft timeline</strong> for passkey support. Validate B2B readiness independently before assuming a guest can register on the same schedule as a member.</li>
 </ul>
 </div>
@@ -2421,14 +2513,14 @@ $findingsHtml
 <li>SMS and voice authentication methods policy include and exclude targets, resolved to users through nested group membership.</li>
 <li>The authentication methods registration report, per user.</li>
 <li>Registration campaign state, which Microsoft sets to Microsoft managed for in-scope tenants on 1 September 2026.</li>
+$assessedExtra
 </ul>
 </div>
 <div>
 <h4>What was not</h4>
 <ul>
 <li>Disabled users. The registration report does not return them.</li>
-<li>Legacy per-user MFA service settings. Reading them requires beta endpoints and broader permissions than this assessment holds.</li>
-<li>Conditional Access. Policy scope is not the same as being challenged at sign-in.</li>
+$notAssessedMfa
 <li>Non-human accounts. Shared mailboxes and service accounts appear as ordinary users and should be reviewed before they become tickets.</li>
 </ul>
 </div>
@@ -2730,12 +2822,18 @@ function Get-NoPasskeyCandidate {
         # Through Get-PropertyValue, not a dot: these helpers are handed rows from an older
         # export in examples/ and in the HTML path, and under StrictMode a direct read of a
         # column that export predates throws rather than skipping the row.
-        $allMethods = [string](Get-PropertyValue $row 'AllMethodsRegistered')
+        $allMethodsProperty = $row.PSObject.Properties['AllMethodsRegistered']
 
         # No registration-report row is an UNKNOWN passkey state, not an absent one.
         # Targeting on data nobody has is worse than a gap, and UsersMissingFromReport
-        # already reports that gap.
-        if ([string]::IsNullOrWhiteSpace($allMethods) -or $allMethods -eq $script:NoReportRowMarker) { continue }
+        # already reports that gap. A row without the column at all is unknown too.
+        #
+        # A BLANK value is not unknown: it is a report row that lists no methods, a user
+        # known to hold nothing. Skipping it once dropped exactly the user a campaign most
+        # needs -- in a tenant with no MFA requirement, someone who never registered MFA.
+        if (-not $allMethodsProperty -or $null -eq $allMethodsProperty.Value) { continue }
+        $allMethods = [string]$allMethodsProperty.Value
+        if ($allMethods -eq $script:NoReportRowMarker) { continue }
 
         $methods = @($allMethods -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 

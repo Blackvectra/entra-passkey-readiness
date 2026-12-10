@@ -15,6 +15,7 @@ BeforeAll {
             'ConvertTo-SafeHtml'
             'Protect-OutputFile'
             'Get-RemediationStep'
+            'Get-MfaEnforcementStatement'
             'Get-ExecutiveSummary'
             'New-HtmlReport'
             'New-ProtectedDirectory', 'Write-ProtectedFile'
@@ -128,6 +129,87 @@ Describe 'Get-ExecutiveSummary' {
     It 'does not divide by zero when nothing is in policy scope but candidates exist' {
         $summary = New-TestSummary @{ InSmsPolicyScope = 0; InVoicePolicyScope = 0; PasswordlessCapableInScope = 0 }
         { Get-ExecutiveSummary -Summary $summary -InScopeCount 0 } | Should -Not -Throw
+    }
+}
+
+Describe 'The report states what this run read about MFA enforcement' {
+
+    # The report once said legacy per-user MFA "cannot be read by this assessment" and that
+    # Conditional Access "is not evaluated here" after the tool had started reading both. On
+    # a live tenant with neither in force it sent the client to the legacy MFA portal and
+    # never said that nothing required MFA at all. A summary that predates those fields
+    # keeps the old caveat, which the tests above hold.
+
+    BeforeAll {
+        $script:Clean = @{
+            MigrationCandidates = 0; Critical = 0; High = 0; Moderate = 0; Low = 0
+            InSmsPolicyScope = 0; InVoicePolicyScope = 0; PasswordlessCapableInScope = 0
+            LegacyPerUserMfaChecked = $true; LegacyPerUserMfaUnreadable = 0
+        }
+    }
+
+    It 'leads a clean tenant with no MFA requirement anywhere, and drops the stale caveat' {
+        $o = $script:Clean.Clone(); $o.CaMfaPoliciesEnabled = 0; $o.LegacyPerUserMfaInForce = 0
+        $text = (Get-ExecutiveSummary -Summary (New-TestSummary $o) -InScopeCount 0) -join ' '
+
+        $text | Should -Match 'No enabled Conditional Access policy requires MFA'
+        $text | Should -Match 'security defaults'
+        $text | Should -Not -Match 'cannot be read'
+        $text | Should -Not -Match 'legacy MFA portal'
+    }
+
+    It 'warns against turning per-user MFA off when it is the only MFA in force' {
+        $o = $script:Clean.Clone(); $o.CaMfaPoliciesEnabled = 0; $o.LegacyPerUserMfaInForce = 3
+        $text = (Get-ExecutiveSummary -Summary (New-TestSummary $o) -InScopeCount 0) -join ' '
+
+        $text | Should -Match '3 users have legacy per-user MFA turned on'
+        $text | Should -Match 'only once that policy covers'
+    }
+
+    It 'states the per-user count without alarm when Conditional Access requires MFA' {
+        $o = $script:Clean.Clone(); $o.CaMfaPoliciesEnabled = 2; $o.LegacyPerUserMfaInForce = 0
+        $text = (Get-ExecutiveSummary -Summary (New-TestSummary $o) -InScopeCount 0) -join ' '
+
+        $text | Should -Match '2 enabled Conditional Access policies require MFA'
+        $text | Should -Not -Match 'cannot be read'
+        $text | Should -Not -Match 'password alone'
+    }
+
+    It 'puts the missing MFA requirement first on a tenant that also has candidates' {
+        $summary = New-TestSummary @{ CaMfaPoliciesEnabled = 0; LegacyPerUserMfaChecked = $true
+                                      LegacyPerUserMfaInForce = 0; LegacyPerUserMfaUnreadable = 0 }
+        $paragraphs = @(Get-ExecutiveSummary -Summary $summary -InScopeCount 7)
+        $paragraphs[0] | Should -Match 'No enabled Conditional Access policy requires MFA'
+    }
+
+    It 'says nothing about enforcement it was not given' {
+        (Get-MfaEnforcementStatement -Summary (New-TestSummary)).Paragraph | Should -BeNullOrEmpty
+    }
+
+    It 'renders no stale "cannot read" or "not evaluated" claims in the HTML' {
+        $o = $script:Clean.Clone(); $o.CaMfaPoliciesEnabled = 0; $o.LegacyPerUserMfaInForce = 0
+        $path = Join-Path ([System.IO.Path]::GetTempPath()) ("mfa-" + [guid]::NewGuid() + '.html')
+        try {
+            New-HtmlReport -Summary (New-TestSummary $o) -Rows @() -Path $path -SkipAclHardening | Out-Null
+            $html = Get-Content -LiteralPath $path -Raw
+            $html | Should -Not -Match 'cannot read legacy per-user MFA'
+            $html | Should -Not -Match 'not readable from the Graph surface'
+            $html | Should -Not -Match 'Reading them requires beta endpoints'
+            $html | Should -Not -Match 'Conditional Access is not evaluated here'
+            $html | Should -Match 'No enabled Conditional Access policy requires MFA'
+            $html | Should -Match 'Legacy per-user MFA state for every user'
+        }
+        finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'keeps the old caveats in the HTML for a summary that predates the fields' {
+        $path = Join-Path ([System.IO.Path]::GetTempPath()) ("mfa-old-" + [guid]::NewGuid() + '.html')
+        try {
+            New-HtmlReport -Summary (New-TestSummary) -Rows @() -Path $path -SkipAclHardening | Out-Null
+            $html = Get-Content -LiteralPath $path -Raw
+            $html | Should -Match 'Reading them requires beta endpoints'
+        }
+        finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
     }
 }
 

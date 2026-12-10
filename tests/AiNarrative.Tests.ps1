@@ -14,7 +14,7 @@ BeforeAll {
     $script:NarrativePath = Join-Path (Split-Path -Parent $PSScriptRoot) 'New-EntraSmsVoiceAiNarrative.ps1'
     . (Import-ScriptFunction -Path $script:NarrativePath -Name @(
             'Get-PropertyValue', 'ConvertTo-SafeHtml', 'New-NarrativePayload', 'New-NarrativeRequestBody',
-            'ConvertFrom-NarrativeResponse', 'New-NarrativeHtml', 'Get-NarrativeApiKey'))
+            'ConvertFrom-NarrativeResponse', 'New-NarrativeHtml', 'Get-NarrativeApiKey', 'Get-NarrativeDataCheck'))
 
     foreach ($name in 'NarrativeCountFields', 'NarrativeFlagFields', 'NarrativeStateFields', 'NarrativeDateFields') {
         Set-Variable -Scope Script -Name $name -Value (Get-ScriptArrayVariable -Path $script:NarrativePath -Name $name)
@@ -95,9 +95,13 @@ BeforeAll {
             OutputPath                       = 'C:\Evidence\Contoso'
             ActionListPath                   = 'C:\Evidence\Contoso\priya.natarajan_ActionList.csv'
             CampaignCandidates               = 90
-            NoPasskeyNonprivileged           = 140
+            NoPasskeyNonprivileged           = 145
             CampaignPrivilegedOmitted        = 1
             NoPasskeyPrivilegedOmitted       = 3
+            CampaignGroupImportCount         = 130
+            CampaignGroupUnlicensedOmitted   = 10
+            CampaignGroupLicenseUnknownOmitted = 5
+            CampaignGroupImportPath          = 'C:\Evidence\Contoso\priya.natarajan_CampaignGroup_Import.csv'
             PrivilegeDiscoveryComplete       = $true
             PrivilegedUsersFound             = 9
             PrivilegeDiscoveryGaps           = ''
@@ -117,6 +121,7 @@ BeforeAll {
                     [ordered]@{ title = 'Campaign the rest'; detail = 'Send the passkey campaign.'; population = 'NoPasskeyNonprivileged' }
                 )
                 caveats  = @('Registration is not use.')
+                data_checks = @()
             }
         }
         [PSCustomObject]@{
@@ -151,6 +156,15 @@ Describe 'The allowlist of what may leave the workstation' {
         # UsersExcludedByPattern is a count; the pattern itself is ExcludeUpnPattern.
         $nameBearing = 'TenantId|Include$|Exclude$|^CaPolicies|^AuthStrengths|Unresolved|SignInEnabledFor|Unrecognized|UpnPattern$|Gaps$|Note$|Path$'
         @($script:AllowedFields | Where-Object { $_ -match $nameBearing }) | Should -BeNullOrEmpty
+    }
+
+    It 'carries the licensed group-import counts the campaign is sized by' {
+        # The import file is who the campaign actually reaches: licensed users of the
+        # no-passkey list. Without these the draft sized the campaign off the wider list and
+        # its caveats could not say why the two numbers differ.
+        foreach ($field in 'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted') {
+            $field | Should -BeIn $script:AllowedFields
+        }
     }
 
     It 'carries the headline figures a narrative cannot be written without' {
@@ -279,6 +293,88 @@ Describe 'New-NarrativeRequestBody' {
         $script:Body.system | Should -Match 'enabled, never "active"'
         $script:Body.system | Should -Match 'MigrationCandidates'
     }
+
+    It 'sizes the campaign by the licensed group-import count' {
+        # A live draft said the lists held 5 + 1 while 7 users had no passkey, and could not
+        # explain the gap. The campaign reaches the licensed import file; the prompt says so.
+        $script:Body.system | Should -Match 'CampaignGroupImportCount'
+        $script:Body.system | Should -Match 'CampaignGroupUnlicensedOmitted'
+    }
+
+    It 'asks for a technician-only data_checks list and keeps failed figures out of the client text' {
+        $schema = $script:Body.output_config.format.schema
+        'data_checks' | Should -BeIn @($schema.required)
+        $schema.properties.data_checks.type | Should -Be 'array'
+        $script:Body.system | Should -Match 'DataChecks'
+        $script:Body.system | Should -Match 'technician'
+    }
+
+    It 'sends the data check results in the user turn' {
+        $script:Body.messages[0].content | Should -Match '"DataChecks"'
+    }
+}
+
+Describe 'Get-NarrativeDataCheck' {
+    # Identities that hold by construction in the assessment. A failure means the counts
+    # disagree with each other -- a bug or a mixed-up input -- and the client text must not
+    # repeat them. Checked in code, not left to the model's arithmetic.
+
+    BeforeAll {
+        function script:Get-CheckFor {
+            param([hashtable]$Change, [string]$Name)
+            $summary = New-FixtureSummary
+            foreach ($key in $Change.Keys) { $summary.$key = $Change[$key] }
+            $payload = New-NarrativePayload -Summary $summary -Now $script:Now
+            @($payload.DataChecks | Where-Object Check -eq $Name)[0]
+        }
+    }
+
+    It 'passes every check on a consistent summary' {
+        $payload = New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now
+        @($payload.DataChecks).Count | Should -BeGreaterOrEqual 6
+        @($payload.DataChecks | Where-Object Result -ne 'passed') | Should -BeNullOrEmpty
+    }
+
+    It 'fails the passkey split when the three parts do not sum to the enabled users' {
+        (Get-CheckFor @{ UsersMissingFromReport = 9 } 'PasskeySplit').Result | Should -Be 'failed'
+    }
+
+    It 'fails the no-passkey list when it holds fewer people than the passkey count allows' {
+        # The shape a live run produced: 7 enabled users without a passkey, none excluded by
+        # pattern, but only 5 + 1 on the list -- a user with nothing registered was dropped.
+        $check = Get-CheckFor @{ UsersWithoutPasskey = 7; UsersExcludedByPattern = 0; NoPasskeyNonprivileged = 5; NoPasskeyPrivilegedOmitted = 1 } 'NoPasskeyList'
+        $check.Result | Should -Be 'failed'
+        $check.Detail | Should -Match '7' -Because 'the technician needs the figures that disagree'
+    }
+
+    It 'fails the group import when its three parts do not sum to the no-passkey list' {
+        (Get-CheckFor @{ CampaignGroupImportCount = 131 } 'GroupImport').Result | Should -Be 'failed'
+    }
+
+    It 'fails when the SMS/voice subset is larger than the list it is cut from' {
+        (Get-CheckFor @{ CampaignCandidates = 200 } 'SmsVoiceSubset').Result | Should -Be 'failed'
+    }
+
+    It 'fails when the risk bands hold more people than the candidates' {
+        (Get-CheckFor @{ Critical = 100 } 'RiskBands').Result | Should -Be 'failed'
+    }
+
+    It 'fails when more people are blocked than are candidates' {
+        (Get-CheckFor @{ BlockedAtRetirement = 151 } 'Blocked').Result | Should -Be 'failed'
+    }
+
+    It 'reports a check as not checked, never passed, when a figure it needs was not assessed' {
+        # Privilege discovery incomplete: the lists were withheld and their counts are null.
+        $check = Get-CheckFor @{ NoPasskeyNonprivileged = $null; NoPasskeyPrivilegedOmitted = $null } 'NoPasskeyList'
+        $check.Result | Should -Be 'not checked'
+    }
+
+    It 'reads only the allowlisted figures it is given' {
+        # The checks run over the payload, so nothing outside the allowlist can reach them.
+        $payload = New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now
+        $json = $payload.DataChecks | ConvertTo-Json -Depth 4
+        foreach ($identifier in $script:Identifiers) { $json | Should -Not -Match ([regex]::Escape($identifier)) }
+    }
 }
 
 Describe 'ConvertFrom-NarrativeResponse' {
@@ -298,10 +394,19 @@ Describe 'ConvertFrom-NarrativeResponse' {
         { ConvertFrom-NarrativeResponse -Response $bad } | Should -Throw '*actions*'
     }
 
+    It 'rejects a reply without the data_checks list' {
+        $bad = New-ModelReply -Narrative ([ordered]@{
+                headline = 'x'; summary = 'y'; caveats = @()
+                actions  = @([ordered]@{ title = 't'; detail = 'd'; population = 'BlockedAtRetirement' })
+            })
+        { ConvertFrom-NarrativeResponse -Response $bad } | Should -Throw '*data_checks*'
+    }
+
     It 'rejects an action that cites a population outside the allowlist' {
         $bad = New-ModelReply -Narrative ([ordered]@{
                 headline = 'x'; summary = 'y'; caveats = @()
                 actions  = @([ordered]@{ title = 't'; detail = 'd'; population = 'TenantId' })
+                data_checks = @()
             })
         { ConvertFrom-NarrativeResponse -Response $bad } | Should -Throw '*TenantId*'
     }
@@ -321,10 +426,11 @@ Describe 'New-NarrativeHtml' {
             summary  = '<img src=x onerror=alert(2)>'
             actions  = @([PSCustomObject]@{ title = '<b>t</b>'; detail = '<i>d</i>'; population = 'BlockedAtRetirement' })
             caveats  = @('<iframe>')
+            data_checks = @('<svg onload=alert(3)>')
         }
         $payload = New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now
         $html = New-NarrativeHtml -Narrative $narrative -Payload $payload
-        $html | Should -Not -Match '<script>alert|<img src|<b>t</b>|<iframe>'
+        $html | Should -Not -Match '<script>alert|<img src|<b>t</b>|<iframe>|<svg onload'
         $html | Should -Match '&lt;script&gt;'
     }
 
@@ -334,6 +440,24 @@ Describe 'New-NarrativeHtml' {
         $html | Should -Match 'AI-drafted from aggregate counts\. Review before sending\.'
         # The population figure comes from the payload, not from the model's prose.
         $html | Should -Match 'BlockedAtRetirement.{0,40}27'
+    }
+
+    It 'shows a failed data check to the technician, marked not for the client, even when the model saw nothing' {
+        $summary = New-FixtureSummary
+        $summary.CampaignGroupImportCount = 131
+        $payload = New-NarrativePayload -Summary $summary -Now $script:Now
+        $html = New-NarrativeHtml -Narrative (ConvertFrom-NarrativeResponse -Response (New-ModelReply)) -Payload $payload
+        $html | Should -Match 'For the technician'
+        $html | Should -Match 'not for the client'
+        $html | Should -Match 'GroupImport.{0,80}failed'
+    }
+
+    It 'shows what the model flagged in the technician section' {
+        $narrative = ConvertFrom-NarrativeResponse -Response (New-ModelReply)
+        $narrative.data_checks = @('Moderate is unusually high for a tenant with no per-user MFA.')
+        $payload = New-NarrativePayload -Summary (New-FixtureSummary) -Now $script:Now
+        $html = New-NarrativeHtml -Narrative $narrative -Payload $payload
+        $html | Should -Match 'Moderate is unusually high'
     }
 }
 

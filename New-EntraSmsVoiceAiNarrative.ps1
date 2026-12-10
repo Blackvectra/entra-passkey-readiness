@@ -104,7 +104,8 @@ begin {
         'UsersDefaultingToPhonePrompt', 'UsersExcludedByPattern', 'UsersMissingFromReport',
         'StaleAccountsInActionList', 'NeverSignedInInActionList',
         'CampaignCandidates', 'NoPasskeyNonprivileged', 'CampaignPrivilegedOmitted',
-        'NoPasskeyPrivilegedOmitted', 'PrivilegedUsersFound'
+        'NoPasskeyPrivilegedOmitted', 'PrivilegedUsersFound',
+        'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted'
     )
 
     # Booleans. Only a real [bool] is sent.
@@ -385,6 +386,89 @@ begin {
         }
     }
 
+    function Get-NarrativeDataCheck {
+        # Identities that hold by construction in the assessment, checked here in code rather
+        # than left to the model's arithmetic. A failure means the counts disagree with each
+        # other -- a bug in the assessment, or a summary pieced together from two runs -- and
+        # the draft must not repeat them to a client as if they were settled. Each check reads
+        # only the allowlisted figures, so its detail text carries numbers and field names and
+        # nothing about the tenant. A figure that was not assessed makes its check 'not
+        # checked', never 'passed': a missing operand is not a balanced sum.
+        param([Parameter(Mandatory)][System.Collections.IDictionary]$Assessment)
+
+        $checks = [System.Collections.Generic.List[object]]::new()
+        # Bound here so the scriptblock below reads it by closure (the analyzer cannot see a
+        # parameter used only inside a scriptblock).
+        $figures = $Assessment
+        $add = {
+            param([string]$Check, [string[]]$Fields, [scriptblock]$Test, [scriptblock]$Describe)
+            $values = @{}
+            foreach ($field in $Fields) { $values[$field] = $figures[$field] }
+            $missing = @($Fields | Where-Object { $null -eq $values[$_] })
+            $result = if ($missing.Count -gt 0) { 'not checked' } elseif (& $Test $values) { 'passed' } else { 'failed' }
+            $detail = if ($missing.Count -gt 0) { "Not assessed: $($missing -join ', ')." } else { & $Describe $values }
+            $checks.Add([PSCustomObject][ordered]@{ Check = $Check; Result = $result; Detail = $detail })
+        }
+
+        # Every enabled user is in exactly one of the three: passkey, no passkey, or no report
+        # row (unknown). The assessment states this identity where it computes the fields.
+        & $add 'PasskeySplit' @('UsersWithPasskey', 'UsersWithoutPasskey', 'UsersMissingFromReport', 'EnabledUsersAssessed') {
+            param($v) $v.UsersWithPasskey + $v.UsersWithoutPasskey + $v.UsersMissingFromReport -eq $v.EnabledUsersAssessed
+        } {
+            param($v) "UsersWithPasskey $($v.UsersWithPasskey) + UsersWithoutPasskey $($v.UsersWithoutPasskey) + UsersMissingFromReport $($v.UsersMissingFromReport) should equal EnabledUsersAssessed $($v.EnabledUsersAssessed)."
+        }
+
+        # The no-passkey list (kept + privileged held back) is every enabled user without a
+        # passkey except those excluded by pattern, and only those can explain a gap. A list
+        # short by more than that has dropped someone -- the bug a live run had, where a user
+        # with nothing registered was skipped as unknown.
+        & $add 'NoPasskeyList' @('NoPasskeyNonprivileged', 'NoPasskeyPrivilegedOmitted', 'UsersWithoutPasskey', 'UsersExcludedByPattern') {
+            param($v)
+            $listed = $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted
+            $listed -le $v.UsersWithoutPasskey -and $listed -ge ($v.UsersWithoutPasskey - $v.UsersExcludedByPattern)
+        } {
+            param($v) "NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted) should be between UsersWithoutPasskey $($v.UsersWithoutPasskey) minus UsersExcludedByPattern $($v.UsersExcludedByPattern), and UsersWithoutPasskey."
+        }
+
+        & $add 'SmsVoiceSubset' @('CampaignCandidates', 'CampaignPrivilegedOmitted', 'NoPasskeyNonprivileged', 'NoPasskeyPrivilegedOmitted') {
+            param($v) $v.CampaignCandidates + $v.CampaignPrivilegedOmitted -le $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted
+        } {
+            param($v) "CampaignCandidates $($v.CampaignCandidates) + CampaignPrivilegedOmitted $($v.CampaignPrivilegedOmitted) should not exceed NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted)."
+        }
+
+        # The import file is cut from the no-passkey list and every user on it lands in one of
+        # three license states, so the parts sum exactly.
+        & $add 'GroupImport' @('CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted', 'NoPasskeyNonprivileged') {
+            param($v) $v.CampaignGroupImportCount + $v.CampaignGroupUnlicensedOmitted + $v.CampaignGroupLicenseUnknownOmitted -eq $v.NoPasskeyNonprivileged
+        } {
+            param($v) "CampaignGroupImportCount $($v.CampaignGroupImportCount) + CampaignGroupUnlicensedOmitted $($v.CampaignGroupUnlicensedOmitted) + CampaignGroupLicenseUnknownOmitted $($v.CampaignGroupLicenseUnknownOmitted) should equal NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged)."
+        }
+
+        # At most, not equal: candidates can also be Informational, a band not sent.
+        & $add 'RiskBands' @('Critical', 'High', 'Moderate', 'Low', 'MigrationCandidates') {
+            param($v) $v.Critical + $v.High + $v.Moderate + $v.Low -le $v.MigrationCandidates
+        } {
+            param($v) "Critical $($v.Critical) + High $($v.High) + Moderate $($v.Moderate) + Low $($v.Low) should not exceed MigrationCandidates $($v.MigrationCandidates)."
+        }
+
+        & $add 'Blocked' @('BlockedAtRetirement', 'BlockedWithNoDestination', 'BlockedAdminsAtRetirement', 'MigrationCandidates') {
+            param($v)
+            $v.BlockedAtRetirement -le $v.MigrationCandidates -and
+            $v.BlockedWithNoDestination -le $v.BlockedAtRetirement -and
+            $v.BlockedAdminsAtRetirement -le $v.BlockedAtRetirement
+        } {
+            param($v) "BlockedWithNoDestination $($v.BlockedWithNoDestination) and BlockedAdminsAtRetirement $($v.BlockedAdminsAtRetirement) should not exceed BlockedAtRetirement $($v.BlockedAtRetirement), which should not exceed MigrationCandidates $($v.MigrationCandidates)."
+        }
+
+        & $add 'Candidates' @('MigrationCandidates', 'EnabledUsersAssessed') {
+            param($v) $v.MigrationCandidates -le $v.EnabledUsersAssessed
+        } {
+            param($v) "MigrationCandidates $($v.MigrationCandidates) should not exceed EnabledUsersAssessed $($v.EnabledUsersAssessed)."
+        }
+
+        return $checks.ToArray()
+    }
+
     function New-NarrativePayload {
         # The whole of what is sent about the tenant. Built by copying named fields, each through
         # a validator for its kind, so a value that is not what its field promises -- text in a
@@ -431,6 +515,7 @@ begin {
                 DaysUntilRetirement   = [int]($smsVoiceRetirement - $today).TotalDays
             }
             Assessment = $assessment
+            DataChecks = @(Get-NarrativeDataCheck -Assessment $assessment)
         }
     }
 
@@ -453,8 +538,14 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
 - UsersWithPasskey / UsersWithoutPasskey: registered passkeys over every enabled user.
   UsersMissingFromReport have unknown state and are in neither.
 - Critical/High/Moderate/Low: risk bands over MigrationCandidates, not over every user.
-- NoPasskeyNonprivileged / CampaignCandidates: people on the lists for a passkey campaign.
-  Privileged accounts are held out of those lists and handled one by one.
+- NoPasskeyNonprivileged: enabled, nonprivileged users with no passkey registered.
+  CampaignCandidates: the part of them who also hold a phone method. Privileged accounts are
+  held out of both (NoPasskeyPrivilegedOmitted) and handled one by one.
+- CampaignGroupImportCount: the licensed users of NoPasskeyNonprivileged, the people the passkey
+  campaign actually reaches. CampaignGroupUnlicensedOmitted hold no license and
+  CampaignGroupLicenseUnknownOmitted could not be read; both are left out of the campaign. Size
+  the campaign action by CampaignGroupImportCount and name the two left-out counts, so a reader
+  comparing it with the number of people without a passkey sees where the difference went.
 - UsersDefaultingToPhonePrompt: not locked out, but still prompted for the phone by default.
 - CaRegistrationBlockingEnabled: enabled Conditional Access policies that block the page where
   users register a passkey, under some or all conditions. Microsoft applies them before the
@@ -470,6 +561,15 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
   CaMfaPoliciesEnabled is 0, MFA may not be required for most users at all, which matters more
   than the retirement: lead the headline and the first action with it, and add the caveat
   "Security defaults were not assessed" (they would also require MFA; this data cannot show them).
+
+DataChecks: results of consistency checks the tool ran on these counts. Each is passed, failed
+or not checked. A failed check means the figures it names disagree with each other: use none of
+them in the headline, summary or actions, add the caveat "Some figures are being rechecked
+before this summary is final", and describe the failure in data_checks.
+
+data_checks is for the MSP technician, never the client. List each failed check in plain words,
+and anything else in the data that looks inconsistent or implausible, with the figures involved.
+Leave it empty when nothing does. Never put these notes in the client text.
 
 Rules, all mandatory:
 - Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero. Without
@@ -492,7 +592,7 @@ Rules, all mandatory:
         $schema = [ordered]@{
             type                 = 'object'
             additionalProperties = $false
-            required             = @('headline', 'summary', 'actions', 'caveats')
+            required             = @('headline', 'summary', 'actions', 'caveats', 'data_checks')
             properties           = [ordered]@{
                 headline = [ordered]@{ type = 'string' }
                 summary  = [ordered]@{ type = 'string' }
@@ -510,6 +610,7 @@ Rules, all mandatory:
                     }
                 }
                 caveats  = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' } }
+                data_checks = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' } }
             }
         }
 
@@ -615,10 +716,17 @@ Rules, all mandatory:
                 throw "An action cites '$($action.population)', which is not a figure that was sent. Nothing was written."
             }
         }
-        $caveats = Get-PropertyValue $narrative 'caveats'
-        if ($null -eq $caveats) { throw "The draft is missing 'caveats'. Nothing was written." }
+        # Presence, not value: an empty JSON array unrolls to $null on its way out of a
+        # function, and an empty list is a valid answer for both of these.
+        if (-not $narrative.PSObject.Properties['caveats']) { throw "The draft is missing 'caveats'. Nothing was written." }
+        $caveats = $narrative.caveats
         foreach ($caveat in @($caveats)) {
             if (-not ($caveat -is [string])) { throw 'A caveat in the draft is not text. Nothing was written.' }
+        }
+        if (-not $narrative.PSObject.Properties['data_checks']) { throw "The draft is missing 'data_checks'. Nothing was written." }
+        $dataChecks = $narrative.data_checks
+        foreach ($note in @($dataChecks)) {
+            if (-not ($note -is [string])) { throw 'A data check note in the draft is not text. Nothing was written.' }
         }
         return $narrative
     }
@@ -638,6 +746,18 @@ Rules, all mandatory:
             "<div class=""fig"">$(ConvertTo-SafeHtml $action.population): $(ConvertTo-SafeHtml $shown)</div></li>"
         }
         $caveatItems = foreach ($caveat in @($Narrative.caveats)) { "<li>$(ConvertTo-SafeHtml $caveat)</li>" }
+        # The technician's section. The tool's own checks are printed from the payload whatever
+        # the model wrote, so a failed identity shows even when the model missed it.
+        $checkRows = foreach ($check in @($Payload.DataChecks)) {
+            "<tr><td>$(ConvertTo-SafeHtml $check.Check)</td><td class=""r-$(($check.Result -replace ' ', '-'))"">$(ConvertTo-SafeHtml $check.Result)</td><td>$(ConvertTo-SafeHtml $check.Detail)</td></tr>"
+        }
+        $modelNotes = @(Get-PropertyValue $Narrative 'data_checks')
+        $modelNoteItems = if ($modelNotes.Count -gt 0) {
+            ($modelNotes | ForEach-Object { "<li>$(ConvertTo-SafeHtml $_)</li>" }) -join "`n"
+        }
+        else { '<li>Nothing flagged.</li>' }
+        $failedCount = @($Payload.DataChecks | Where-Object Result -eq 'failed').Count
+        $techOpen = if ($failedCount -gt 0 -or ($modelNotes.Count -gt 0)) { ' open' } else { '' }
         $sentRows = foreach ($key in $Payload.Assessment.Keys) {
             $value = $Payload.Assessment[$key]
             $shown = if ($null -eq $value) { 'not assessed' } else { [string]$value }
@@ -653,6 +773,8 @@ Rules, all mandatory:
 <title>SMS and voice MFA retirement: summary</title>
 <style>
 body { font-family: Segoe UI, system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1b1b1b; background: #fff; line-height: 1.5; }
+.tech { border: 2px dashed #a4262c; padding: .5rem .9rem; margin-top: 1rem; }
+.r-failed { color: #a4262c; font-weight: 600; }
 .banner { background: #fff4ce; border: 1px solid #c19c00; padding: .6rem .9rem; border-radius: 4px; font-weight: 600; }
 h1 { font-size: 1.5rem; margin-top: 1.5rem; }
 ol li { margin-bottom: .8rem; }
@@ -665,6 +787,16 @@ footer { margin-top: 2rem; font-size: .8rem; color: #555; }
 </head>
 <body>
 <div class="banner">AI-drafted from aggregate counts. Review before sending.</div>
+<details class="tech"$techOpen>
+<summary>For the technician, not for the client: data checks ($failedCount failed). Delete this section before sending.</summary>
+<table>
+$($checkRows -join "`n")
+</table>
+<p>What the draft flagged:</p>
+<ul>
+$modelNoteItems
+</ul>
+</details>
 <h1>$(ConvertTo-SafeHtml $Narrative.headline)</h1>
 <p>$(ConvertTo-SafeHtml $Narrative.summary)</p>
 <h2>Next steps</h2>
@@ -704,6 +836,9 @@ end {
     }
 
     $payload = New-NarrativePayload -Summary $summary -Now $Now
+    foreach ($check in @($payload.DataChecks | Where-Object Result -eq 'failed')) {
+        Write-Warning "Data check $($check.Check) failed: $($check.Detail) The draft is told to keep these figures out of the client text."
+    }
     $body = New-NarrativeRequestBody -Payload $payload
 
     if ($ShowPayload) {

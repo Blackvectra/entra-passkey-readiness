@@ -385,7 +385,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <ul>
 <li><strong>Critical rows are individual work.</strong> Privileged accounts that cannot satisfy MFA after retirement. Register a FIDO2 key or platform passkey and verify with a real test sign-in. Check emergency-access accounts specifically; they are the ones most likely to have a phone number attached that nobody has looked at in a year.</li>
 <li><strong>Register the new method before removing the phone method.</strong> Doing it in the other order creates the lockout you are working to prevent.</li>
-<li><strong>A large Moderate count means legacy per-user MFA.</strong> Those users have a phone method registered but do not resolve into modern AMP scope. They are still in scope for the retirement. This assessment cannot read legacy per-user MFA service settings; validate that population manually.</li>
+<li><strong>A large Moderate count means legacy per-user MFA.</strong> Those users have a phone method registered but do not resolve into modern AMP scope. They are still in scope for the retirement. This run read each user's legacy per-user MFA state; the PerUserMfaState column in the CSV shows it.</li>
 <li><strong>Policy scope is not effective sign-in behavior.</strong> Conditional Access is not evaluated here. A user in AMP scope may never be challenged, and a user outside it may still be blocked by a grant control this assessment does not read.</li>
 <li><strong>Guests follow a separate Microsoft timeline</strong> for passkey support. Validate B2B readiness independently before assuming a guest can register on the same schedule as a member.</li>
 </ul>
@@ -400,14 +400,16 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <li>SMS and voice authentication methods policy include and exclude targets, resolved to users through nested group membership.</li>
 <li>The authentication methods registration report, per user.</li>
 <li>Registration campaign state, which Microsoft sets to Microsoft managed for in-scope tenants on 1 September 2026.</li>
+<li>Legacy per-user MFA state, per user (beta endpoint, read-only), with the exceptions listed opposite.</li>
 </ul>
 </div>
 <div>
 <h4>What was not</h4>
 <ul>
 <li>Disabled users. The registration report does not return them.</li>
-<li>Legacy per-user MFA service settings. Reading them requires beta endpoints and broader permissions than this assessment holds.</li>
+<li>Legacy per-user MFA for 1 user(s) whose state could not be read. Their PerUserMfaState reads '(unreadable)'; check them in the portal.</li>
 <li>Conditional Access. Policy scope is not the same as being challenged at sign-in.</li>
+<li>Security defaults. When on, they also require MFA; this assessment does not read them.</li>
 <li>Non-human accounts. Shared mailboxes and service accounts appear as ordinary users and should be reviewed before they become tickets.</li>
 </ul>
 </div>

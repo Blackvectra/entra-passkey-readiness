@@ -248,8 +248,24 @@ Describe 'Who is kept off the list' {
         @(Get-CandidateList (New-Row -Methods @('softwareOneTimePasscode', 'email'))).Count | Should -Be 0
     }
 
-    It 'excludes a user with nothing registered' {
+    It 'keeps a user with nothing registered off the SMS/voice subset, which needs a phone' {
         @(Get-CandidateList (New-Row -Methods @())).Count | Should -Be 0
+    }
+
+    It 'puts a user with nothing registered on the wider no-passkey list' {
+        # Seen live: a tenant with no MFA requirement had an enabled user whose report row
+        # listed no methods. That is a known state -- no passkey, nothing at all -- and the
+        # user the campaign most needs; skipping it as unknown left 6 of 7 on the lists.
+        $result = @(Get-CandidateList (New-Row -Methods @()) -AnyMethod)
+        $result.Count | Should -Be 1
+        $result[0].OtherSurvivingMfaMethods | Should -BeNullOrEmpty
+    }
+
+    It 'still treats a row with no AllMethodsRegistered column as unknown' {
+        # An older export, or a row built without the column: nothing says what is held.
+        $row = [PSCustomObject]@{ Risk = 'High'; DisplayName = 'Old'; UserPrincipalName = 'old@contoso-example.com'
+                                  UserType = 'Member'; UserId = '22222222-2222-4222-8222-222222222222' }
+        @(Get-CandidateList $row -AnyMethod).Count | Should -Be 0
     }
 
     It 'excludes a user with no registration-report row, leaving them unknown' {
