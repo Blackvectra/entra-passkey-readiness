@@ -222,18 +222,44 @@ function Invoke-MgGraphRequest {
         )}
     }
     if ($Uri -match '/identity/conditionalAccess/policies') {
+        # Shaped as Graph returns them: conditions.applications is always present, and it
+        # is what separates a policy on cloud apps from one on a user action.
+        $allApps = [PSCustomObject]@{ applications = [PSCustomObject]@{ includeApplications = @('All'); includeUserActions = @() }
+            users = [PSCustomObject]@{ includeUsers = @('All') }; clientAppTypes = @('all') }
+        $registerSecurityInfo = [PSCustomObject]@{ includeApplications = @(); includeUserActions = @('urn:user:registersecurityinfo') }
         return [PSCustomObject]@{ value = @(
-            [PSCustomObject]@{ displayName='Require MFA for all users'; state='enabled'
+            [PSCustomObject]@{ id='ca-1'; displayName='Require MFA for all users'; state='enabled'; conditions=$allApps
                 grantControls=[PSCustomObject]@{ builtInControls=@('mfa'); authenticationStrength=$null } }
-            [PSCustomObject]@{ displayName='Phone approvals for finance'; state='enabled'
+            [PSCustomObject]@{ id='ca-2'; displayName='Phone approvals for finance'; state='enabled'; conditions=$allApps
                 grantControls=[PSCustomObject]@{ builtInControls=@()
                     authenticationStrength=[PSCustomObject]@{ id='s-phone-only'; displayName='Phone transfer approvals' } } }
+            # The same phone-only strength under "require one of" beside a compliant device:
+            # the device satisfies the policy alone, so it is listed apart, never counted as
+            # a policy a passkey cannot get past.
+            [PSCustomObject]@{ id='ca-2b'; displayName='Phone approvals or compliant device'; state='enabled'; conditions=$allApps
+                grantControls=[PSCustomObject]@{ operator='OR'; builtInControls=@('compliantDevice')
+                    authenticationStrength=[PSCustomObject]@{ id='s-phone-only'; displayName='Phone transfer approvals' } } }
             # Report-only enforces nothing and must not count as enforcement.
-            [PSCustomObject]@{ displayName='Old MFA pilot'; state='enabledForReportingButNotEnforced'
+            [PSCustomObject]@{ id='ca-3'; displayName='Old MFA pilot'; state='enabledForReportingButNotEnforced'; conditions=$allApps
                 grantControls=[PSCustomObject]@{ builtInControls=@('mfa') } }
             # Not an MFA grant at all; must not appear anywhere.
-            [PSCustomObject]@{ displayName='Block legacy auth'; state='enabled'
+            [PSCustomObject]@{ id='ca-4'; displayName='Block legacy auth'; state='enabled'
+                conditions=[PSCustomObject]@{ applications=$allApps.applications; users=$allApps.users
+                    clientAppTypes=@('exchangeActiveSync', 'other') }
                 grantControls=[PSCustomObject]@{ builtInControls=@('block') } }
+            # The common real-world registration policy: block outside trusted locations. It
+            # suppresses the nudge for anybody off-network, which a static read cannot decide.
+            [PSCustomObject]@{ id='ca-5'; displayName='Register security info from trusted networks only'; state='enabled'
+                conditions=[PSCustomObject]@{ applications=$registerSecurityInfo
+                    users=[PSCustomObject]@{ includeUsers=@('All'); excludeGroups=@('g-breakglass') }
+                    clientAppTypes=@('all')
+                    locations=[PSCustomObject]@{ includeLocations=@('All'); excludeLocations=@('AllTrusted') } }
+                grantControls=[PSCustomObject]@{ operator='OR'; builtInControls=@('block') } }
+            # Report-only: listed, never counted as a block.
+            [PSCustomObject]@{ id='ca-6'; displayName='Block registration pilot'; state='enabledForReportingButNotEnforced'
+                conditions=[PSCustomObject]@{ applications=$registerSecurityInfo
+                    users=[PSCustomObject]@{ includeUsers=@('All') }; clientAppTypes=@('all') }
+                grantControls=[PSCustomObject]@{ operator='OR'; builtInControls=@('block') } }
         )}
     }
     if ($Uri -match 'userRegistrationDetails') {
@@ -837,8 +863,8 @@ Describe 'A default run against a stubbed tenant' {
     }
 
     It 'counts only enforcing CA policies as MFA enforcement' {
-        # Report-only enforces nothing, and a block grant is not MFA. Two remain.
-        $script:Summary.CaMfaPoliciesEnabled | Should -Be 2
+        # Report-only enforces nothing, and a block grant is not MFA. Three remain.
+        $script:Summary.CaMfaPoliciesEnabled | Should -Be 3
         $script:Summary.CaPoliciesRequiringMfa | Should -Match 'Require MFA for all users \[enabled\]'
         $script:Summary.CaPoliciesRequiringMfa | Should -Match 'Old MFA pilot \[enabledForReportingButNotEnforced\]'
         $script:Summary.CaPoliciesRequiringMfa | Should -Not -Match 'Block legacy auth'
@@ -848,7 +874,48 @@ Describe 'A default run against a stubbed tenant' {
         # The state is part of the value. Without it a disabled or report-only policy on a
         # retiring-only strength read as a live lockout path.
         $script:Summary.CaPoliciesOnSmsVoiceStrength |
-            Should -Be "Phone approvals for finance [enabled] via strength 'Phone transfer approvals'"
+            Should -Be ("Phone approvals for finance [enabled] via strength 'Phone transfer approvals' | " +
+                "Phone approvals or compliant device [enabled] via strength 'Phone transfer approvals'")
+    }
+
+    It 'names an enabled CA block on security-info registration, with its scope and condition' {
+        # A block on the registration page suppresses the passkey nudge for everyone it
+        # covers. The condition is named, not evaluated: whether a given user is off-network
+        # is not something a configuration read can know.
+        $script:Summary.CaRegistrationBlockingEnabled | Should -Be 1
+        $script:Summary.CaPoliciesOnRegistration |
+            Should -Match 'Register security info from trusted networks only \[enabled\] BlocksRegistrationUnderConditions'
+        $script:StdOut | Should -Match 'Security-info registration: 1 enabled policy blocks the Register security information page'
+        $script:StdOut | Should -Match 'All users; excludes 1 group; when: locations'
+        $script:StdOut | Should -Match 'how-to-mfa-registration-campaign'
+    }
+
+    It 'lists a report-only registration block without counting it' {
+        $script:Summary.CaPoliciesOnRegistration | Should -Match 'Block registration pilot \[enabledForReportingButNotEnforced\] ReportOnly'
+        $script:StdOut | Should -Match '1 more policy is listed without an enabled block: Block registration pilot'
+    }
+
+    It 'keeps policies on cloud apps off the registration list' {
+        $script:Summary.CaPoliciesOnRegistration | Should -Not -Match 'Require MFA for all users'
+        $script:Summary.CaPoliciesOnRegistration | Should -Not -Match 'Block legacy auth'
+    }
+
+    It 'flags an enabled policy on a strength that a passkey cannot satisfy' {
+        # Phone transfer approvals accepts password+sms and password+voice and no fido2, so a
+        # finance user who registers a passkey is still refused by that policy.
+        $script:Summary.AuthStrengthsPhoneNotPasskey | Should -Be 'Phone transfer approvals'
+        $script:Summary.CaPhoneNotPasskeyStrengthEnabled | Should -Be 1
+        $script:StdOut | Should -Match 'Passkey does not satisfy: 1 enabled policy requires a strength that accepts SMS/voice but not a passkey'
+        $script:StdOut | Should -Match 'concept-sms-voice-retirement-experience'
+    }
+
+    It 'lists a phone-not-passkey strength offered beside another control apart, without counting it' {
+        # "Require one of" with a compliant device: the device alone satisfies the policy, so
+        # calling it a blocker would tell a technician to rewrite a strength that is not
+        # stopping anyone who meets the other control.
+        $script:Summary.CaPhoneNotPasskeyStrengthEnabled | Should -Be 1
+        $script:StdOut | Should -Match "Passkey does not satisfy, but another control does: 1 enabled policy requires one of a phone-not-passkey strength or another grant control: Phone approvals or compliant device via strength 'Phone transfer approvals' or compliantDevice"
+        $script:StdOut | Should -Not -Match "Passkey does not satisfy: [^\r\n]*Phone approvals or compliant device"
     }
 }
 
@@ -1099,6 +1166,16 @@ Describe 'A run where role discovery succeeds but the PIM for Groups read is ref
 
     AfterAll { Remove-Item -LiteralPath $script:PgRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
+    It 'carries the security-info registration findings into the HTML report' {
+        # The HTML run lives here because it is the one run on the full stub with -HtmlReport;
+        # the registration rows do not depend on privilege discovery.
+        $html = Get-Content -LiteralPath $script:PgHtmlPath -Raw
+        $html | Should -Match 'CA policies on security-info registration'
+        $html | Should -Match 'Register security info from trusted networks only'
+        $html | Should -Match 'Strengths accepting SMS/voice but not a passkey'
+        $html | Should -Match 'Phone transfer approvals'
+    }
+
     It 'completes, and the role reads themselves succeeded' {
         $script:PgExit | Should -Be 0 -Because "the run failed outright: $script:PgStdErr"
         $script:PgSummary.PrivilegeDiscoveryGaps | Should -Not -Match 'Active directory role assignments could not be read'
@@ -1139,6 +1216,87 @@ Describe 'A run where role discovery succeeds but the PIM for Groups read is ref
         foreach ($row in @(Import-Csv -LiteralPath $script:PgCsv)) {
             $row.PrivilegeSource | Should -BeExactly '(not determined)'
         }
+    }
+}
+
+Describe 'A run whose Conditional Access read is refused' {
+
+    # A refused CA read must leave the registration and strength findings unknown, never
+    # report a tenant as clear of registration blocks it could not see.
+
+    BeforeAll {
+        $pwshPath = if ($IsWindows) { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'pwsh' }
+        if (-not (Test-Path -LiteralPath $pwshPath)) { $pwshPath = 'pwsh' }
+
+        $script:CaRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("e2e-ca-deny-" + [guid]::NewGuid())
+        $caModuleDir = Join-Path $script:CaRoot 'Modules/Microsoft.Graph.Authentication'
+        New-Item -ItemType Directory -Path $caModuleDir -Force | Out-Null
+        $script:CaOut = Join-Path $script:CaRoot 'out'
+        New-Item -ItemType Directory -Path $script:CaOut -Force | Out-Null
+
+        # Rewritten from the shared stub, as the other refusal runs are, so they cannot drift.
+        $stub = Get-Content -LiteralPath (Join-Path $script:ModuleDir 'Microsoft.Graph.Authentication.psm1') -Raw
+        $refuse = @'
+    if ($Uri -match '/identity/conditionalAccess/policies') {
+        $response = [PSCustomObject]@{ StatusCode = 403 }
+        $exception = [System.Exception]::new('Authorization_RequestDenied')
+        $exception | Add-Member -NotePropertyName Response -NotePropertyValue $response -Force
+        throw $exception
+    }
+'@
+        $marker = "    if (`$Uri -match '/identity/conditionalAccess/policies') {"
+        $stub.IndexOf($marker) | Should -BeGreaterThan 0
+        $stub.Replace($marker, $refuse + $marker) | Set-Content -LiteralPath (Join-Path $caModuleDir 'Microsoft.Graph.Authentication.psm1')
+        Copy-Item -LiteralPath (Join-Path $script:ModuleDir 'Microsoft.Graph.Authentication.psd1') `
+            -Destination (Join-Path $caModuleDir 'Microsoft.Graph.Authentication.psd1')
+
+        $script:CaCsv = Join-Path $script:CaOut 'ca-denied.csv'
+        $script:CaSummaryPath = Join-Path $script:CaRoot 'summary.json'
+        $caStdOut = Join-Path $script:CaRoot 'stdout.txt'
+        $caStdErr = Join-Path $script:CaRoot 'stderr.txt'
+        $command = @"
+`$env:PSModulePath = '$(Join-Path $script:CaRoot 'Modules')' + [IO.Path]::PathSeparator + `$env:PSModulePath
+`$summary = & '$(Get-AssessmentScriptPath)' -TenantId 'fabrikam-example.com' ``
+    -OutputPath '$script:CaCsv' -HtmlReport -SkipAclHardening
+`$summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath '$script:CaSummaryPath'
+"@
+        $process = Start-Process -FilePath $pwshPath -PassThru -Wait -NoNewWindow `
+            -RedirectStandardOutput $caStdOut -RedirectStandardError $caStdErr `
+            -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', $command)
+
+        $script:CaExit = $process.ExitCode
+        $script:CaStdOut = if (Test-Path $caStdOut) { Get-Content -LiteralPath $caStdOut -Raw } else { '' }
+        $script:CaStdErr = if (Test-Path $caStdErr) { Get-Content -LiteralPath $caStdErr -Raw } else { '' }
+        $script:CaSummary = if (Test-Path $script:CaSummaryPath) { Get-Content -LiteralPath $script:CaSummaryPath -Raw | ConvertFrom-Json } else { $null }
+        $script:CaHtmlPath = @(Get-ChildItem -LiteralPath $script:CaOut -Filter '*.html' | Select-Object -ExpandProperty FullName)[0]
+    }
+
+    AfterAll { Remove-Item -LiteralPath $script:CaRoot -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'still completes and writes the assessment' {
+        $script:CaExit | Should -Be 0 -Because "the run failed outright: $script:CaStdErr"
+        $script:CaCsv | Should -Exist
+    }
+
+    It 'reports the registration and strength counts as unknown, not zero' {
+        $script:CaSummary.CaRegistrationBlockingEnabled | Should -BeNullOrEmpty
+        $script:CaSummary.CaPhoneNotPasskeyStrengthEnabled | Should -BeNullOrEmpty
+        $script:CaSummary.CaRegistrationBlockingEnabled | Should -Not -Be 0
+        $script:CaSummary.CaPoliciesOnRegistration | Should -Be '(unreadable)'
+    }
+
+    It 'still reports the strength flag, which does not depend on Conditional Access' {
+        $script:CaSummary.AuthStrengthsPhoneNotPasskey | Should -Be 'Phone transfer approvals'
+    }
+
+    It 'says the registration question is unassessed rather than clear' {
+        $script:CaStdOut | Should -Match 'Security-info registration: Conditional Access could not be read.*UNASSESSED'
+        $script:CaStdOut | Should -Not -Match 'no Conditional Access policy targets the Register security information page'
+    }
+
+    It 'shows the HTML row as unreadable' {
+        $html = Get-Content -LiteralPath $script:CaHtmlPath -Raw
+        $html | Should -Match 'CA policies on security-info registration</dt><dd>\(unreadable\)'
     }
 }
 

@@ -947,6 +947,15 @@ function Get-AuthenticationStrengthReport {
             RetiringCombinations = ($retiring -join '; ')
             # True when nothing survives: every allowed combination names sms or voice.
             OnlyRetiringCombinations = ($retiring.Count -eq $combinations.Count)
+            # A different question from the one above, and the one Microsoft names: a
+            # strength that accepts SMS or voice but no passkey (FIDO2). Registering a passkey
+            # does not satisfy it, so a phone-only user who does exactly what the campaign
+            # asks is still refused by every policy requiring it. A strength can be false
+            # above and true here (phone plus Authenticator, no FIDO2), or the reverse.
+            #   https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-experience
+            AllowsPhoneNotPasskey = (@($combinations | Where-Object {
+                        @($_ -split ',' | ForEach-Object { $_.Trim() }) -contains 'fido2'
+                    }).Count -eq 0)
         }
     }
     return @($findings)
@@ -977,11 +986,146 @@ function Get-ConditionalAccessMfaReport {
         $strength = Get-PropertyValue $grant 'authenticationStrength'
         if (($builtIn -notcontains 'mfa') -and (-not $strength)) { continue }
 
+        # Under "Require one of the selected controls" (operator OR) any other selected
+        # control satisfies the policy on its own -- a compliant device gets a user through a
+        # phone-only strength without the strength. Such a strength is optional, and a
+        # policy built on it must not be reported as one a passkey cannot get past.
+        # A missing operator is read as AND, the Conditional Access default, so an unknown
+        # leaves the policy counted as a blocker rather than cleared.
+        #   https://learn.microsoft.com/entra/identity/conditional-access/concept-conditional-access-grant#grant-access
+        $alternatives = @(@($builtIn | Where-Object { $_ -and $_ -ne 'mfa' }) +
+            @(if (@(Get-PropertyValue $grant 'termsOfUse' | Where-Object { $_ }).Count -gt 0) { 'termsOfUse' }) +
+            @(if (@(Get-PropertyValue $grant 'customAuthenticationFactors' | Where-Object { $_ }).Count -gt 0) { 'customAuthenticationFactors' }))
+        $anyOf = [string](Get-PropertyValue $grant 'operator') -eq 'OR'
+
         [PSCustomObject]@{
             DisplayName          = [string](Get-PropertyValue $policy 'displayName')
             State                = [string](Get-PropertyValue $policy 'state')
             AuthStrengthId       = [string](Get-PropertyValue $strength 'id')
             AuthStrengthName     = [string](Get-PropertyValue $strength 'displayName')
+            StrengthIsMandatory  = [bool]$strength -and -not ($anyOf -and $alternatives.Count -gt 0)
+            GrantAlternatives    = if ($anyOf) { $alternatives -join ', ' } else { '' }
+        }
+    }
+    return @($findings)
+}
+
+function Get-RegistrationConditionalAccessReport {
+    # Conditional Access policies on the "Register security information" user action
+    # (urn:user:registersecurityinfo). The no-passkey exports name who still needs a passkey;
+    # this says whether the tenant lets them register one. Microsoft documents that a user
+    # in scope of a policy blocking that page is not shown the registration campaign nudge,
+    # and that these policies are evaluated before the nudge:
+    #   https://learn.microsoft.com/entra/identity/authentication/how-to-mfa-registration-campaign#how-a-registration-campaign-works
+    # A user caught by one stays on the no-passkey list however long the campaign runs.
+    #
+    # Effect is a fixed vocabulary, and deliberately says no more than the policy object
+    # does. Conditions (location, platform, device, risk) are named, never evaluated: this
+    # cannot tell whether a given sign-in is on a trusted network. And it claims nothing
+    # about the blocking retirement prompt after 2027-02-01, which Learn does not describe
+    # for a blocked registration page.
+    #
+    # Takes the collection the Execution section already read, for the same reason as
+    # Get-ConditionalAccessMfaReport: one read behind every CA-derived figure.
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Policies
+    )
+
+    $registrationAction = 'urn:user:registersecurityinfo'
+
+    $findings = foreach ($policy in $Policies) {
+        $conditions = Get-PropertyValue $policy 'conditions'
+        $applications = Get-PropertyValue $conditions 'applications'
+
+        # Graph returns applications on every policy. One without it cannot be shown not to
+        # target registration, so it is listed as undetermined rather than skipped: an
+        # unknown here must make the tenant look more exposed, never less.
+        if ($null -eq $applications) {
+            [PSCustomObject]@{
+                DisplayName = [string](Get-PropertyValue $policy 'displayName')
+                Id          = [string](Get-PropertyValue $policy 'id')
+                State       = [string](Get-PropertyValue $policy 'state')
+                GrantKind   = ''
+                Conditions  = ''
+                UserScope   = ''
+                Effect      = 'TargetUndetermined'
+            }
+            continue
+        }
+
+        # -contains is case-insensitive, which is what an enum spelling wants.
+        if (@(Get-PropertyValue $applications 'includeUserActions') -notcontains $registrationAction) { continue }
+
+        $grant = Get-PropertyValue $policy 'grantControls'
+        $builtIn = @(Get-PropertyValue $grant 'builtInControls' | Where-Object { $_ })
+        $strength = Get-PropertyValue $grant 'authenticationStrength'
+        $grantKind = if ($null -eq $grant) { 'None' }
+            elseif ($builtIn -contains 'block') { 'Block' }
+            elseif ($strength) { "AuthStrength '$([string](Get-PropertyValue $strength 'displayName'))'" }
+            elseif ($builtIn.Count -eq 1 -and $builtIn[0] -eq 'mfa') { 'Mfa' }
+            elseif ($builtIn.Count -gt 0) { "Controls: $($builtIn -join ', ') ($([string](Get-PropertyValue $grant 'operator')))" }
+            else { 'None' }
+
+        # Every condition that narrows when the policy applies. Present means it may let a
+        # user through on one sign-in and stop them on the next; this names it, no more.
+        $present = [System.Collections.Generic.List[string]]::new()
+        if (@(Get-PropertyValue (Get-PropertyValue $conditions 'locations') 'includeLocations' | Where-Object { $_ }).Count -gt 0) { $present.Add('locations') }
+        if (@(Get-PropertyValue (Get-PropertyValue $conditions 'platforms') 'includePlatforms' | Where-Object { $_ }).Count -gt 0) { $present.Add('platforms') }
+        $devices = Get-PropertyValue $conditions 'devices'
+        if ((Get-PropertyValue $devices 'deviceFilter') -or
+            @(Get-PropertyValue $devices 'includeDevices' | Where-Object { $_ }).Count -gt 0) { $present.Add('devices') }
+        $clientApps = @(Get-PropertyValue $conditions 'clientAppTypes' | Where-Object { $_ })
+        if ($clientApps.Count -gt 0 -and $clientApps -notcontains 'all') { $present.Add('client apps') }
+        foreach ($risk in 'userRiskLevels', 'signInRiskLevels', 'insiderRiskLevels') {
+            if (@(Get-PropertyValue $conditions $risk | Where-Object { $_ }).Count -gt 0) { $present.Add($risk) }
+        }
+        if (Get-PropertyValue (Get-PropertyValue $conditions 'authenticationFlows') 'transferMethods') { $present.Add('authentication flows') }
+
+        $users = Get-PropertyValue $conditions 'users'
+        # Counted, then named in the singular or plural: '1 groups' reads as a parsing bug to
+        # whoever is checking the scope against the portal.
+        $counted = {
+            param($name, $noun)
+            $n = @(Get-PropertyValue $users $name | Where-Object { $_ }).Count
+            if ($n) { "$n $noun$(if ($n -ne 1) { 's' })" }
+        }
+        $includeUsers = @(Get-PropertyValue $users 'includeUsers' | Where-Object { $_ })
+        $namedUsers = @($includeUsers | Where-Object { $_ -ne 'GuestsOrExternalUsers' }).Count
+        $scope = if ($includeUsers -contains 'All') { 'All users' }
+            elseif ($includeUsers -contains 'None') { 'No users' }
+            else {
+                $parts = @(
+                    if ($namedUsers) { "$namedUsers user$(if ($namedUsers -ne 1) { 's' })" }
+                    & $counted 'includeGroups' 'group'
+                    & $counted 'includeRoles' 'role'
+                    if (($includeUsers -contains 'GuestsOrExternalUsers') -or (Get-PropertyValue $users 'includeGuestsOrExternalUsers')) { 'guests/external users' }
+                )
+                if ($parts.Count) { $parts -join ', ' } else { 'unspecified' }
+            }
+        $excludes = @(
+            & $counted 'excludeUsers' 'user'
+            & $counted 'excludeGroups' 'group'
+            & $counted 'excludeRoles' 'role'
+            if (Get-PropertyValue $users 'excludeGuestsOrExternalUsers') { 'guests/external users' }
+        )
+        if ($excludes.Count) { $scope += "; excludes $($excludes -join ', ')" }
+
+        $state = [string](Get-PropertyValue $policy 'state')
+        $effect = if ($state -eq 'disabled') { 'Disabled' }
+            elseif ($state -ne 'enabled') { 'ReportOnly' }
+            elseif ($grantKind -eq 'Block' -and $present.Count -eq 0) { 'BlocksRegistration' }
+            elseif ($grantKind -eq 'Block') { 'BlocksRegistrationUnderConditions' }
+            elseif ($grantKind -eq 'None') { 'NoGrantControl' }
+            else { 'RequiresGrantToRegister' }
+
+        [PSCustomObject]@{
+            DisplayName = [string](Get-PropertyValue $policy 'displayName')
+            Id          = [string](Get-PropertyValue $policy 'id')
+            State       = $state
+            GrantKind   = $grantKind
+            Conditions  = ($present -join ', ')
+            UserScope   = $scope
+            Effect      = $effect
         }
     }
     return @($findings)
@@ -2195,6 +2339,21 @@ $(if ($blockedAtRetirement -gt 0) {
 <dt>Registration campaign</dt><dd>$(ConvertTo-SafeHtml $Summary.RegistrationCampaignState)</dd>
 <dt>Policy migration</dt><dd>$(ConvertTo-SafeHtml $Summary.PolicyMigrationState)$(if ($Summary.PolicyMigrationState -ne 'migrationComplete') { ' &mdash; the legacy per-user MFA and SSPR portal pages still apply and must be reviewed by hand' })</dd>
 <dt>CA policies requiring MFA</dt><dd>$(ConvertTo-SafeHtml $(if ($Summary.CaPoliciesRequiringMfa) { $Summary.CaPoliciesRequiringMfa } else { 'none found' }))</dd>
+$(
+    # Through Get-PropertyValue: a summary from an older build has neither field, and that
+    # is "not assessed by that build", not "none found".
+    $registration = Get-PropertyValue $Summary 'CaPoliciesOnRegistration'
+    $phoneNotPasskey = Get-PropertyValue $Summary 'AuthStrengthsPhoneNotPasskey'
+    $registrationText = if ($null -eq $registration) { 'not assessed by the build that wrote this report' }
+        elseif ($registration) { $registration } else { 'none found' }
+    $phoneNotPasskeyText = if ($null -eq $phoneNotPasskey) { 'not assessed by the build that wrote this report' }
+        elseif ($phoneNotPasskey) { $phoneNotPasskey } else { 'none found' }
+    # The explanation rides only on a real list: after 'none found' or '(unreadable)' it
+    # would read as a claim about policies that were not seen.
+    $listed = { param($value) $value -and $value -ne '(unreadable)' }
+    "<dt>CA policies on security-info registration</dt><dd>$(ConvertTo-SafeHtml $registrationText)$(if (& $listed $registration) { ' &mdash; a policy that blocks this page also suppresses the passkey registration nudge for the users it covers' })</dd>`n" +
+    "<dt>Strengths accepting SMS/voice but not a passkey</dt><dd>$(ConvertTo-SafeHtml $phoneNotPasskeyText)$(if (& $listed $phoneNotPasskey) { ' &mdash; registering a passkey does not satisfy these' })</dd>"
+)
 <dt>SMS method state</dt><dd>$(ConvertTo-SafeHtml $Summary.SmsPolicyState)</dd>
 <dt>SMS include targets</dt><dd>$(ConvertTo-SafeHtml $(if ($Summary.SmsPolicyInclude) { $Summary.SmsPolicyInclude } else { 'none' }))</dd>
 <dt>SMS exclude targets</dt><dd>$(ConvertTo-SafeHtml $(if ($Summary.SmsPolicyExclude) { $Summary.SmsPolicyExclude } else { 'none' }))</dd>
@@ -3566,11 +3725,13 @@ $caReadable = $true
 # collection, so $caReadable describes all of them at once.
 $caPolicies = @()
 $caMfaPolicies = @()
+$caRegistrationPolicies = @()
 try {
     # Same reason as the strengths read above: the call site's @() is what actually
     # protects against $null, not the one inside the function.
     $caPolicies = @(Get-GraphCollection -Uri "$script:GraphBase/identity/conditionalAccess/policies")
     $caMfaPolicies = @(Get-ConditionalAccessMfaReport -Policies $caPolicies)
+    $caRegistrationPolicies = @(Get-RegistrationConditionalAccessReport -Policies $caPolicies)
 }
 catch {
     $caReadable = $false
@@ -3582,6 +3743,21 @@ catch {
 # strength retires unsatisfied, these are the policies that start failing users.
 $retiringStrengthIds = @($authStrengthFindings | ForEach-Object { $_.Id })
 $caOnRetiringStrength = @($caMfaPolicies | Where-Object { $_.AuthStrengthId -and $_.AuthStrengthId -in $retiringStrengthIds })
+
+# The narrower set Microsoft names: policies whose strength accepts a phone but no passkey.
+# A phone-only user who registers a passkey still fails these, so they are the policies
+# that keep someone blocked after doing what the campaign asked.
+$phoneNotPasskeyStrengthIds = @($authStrengthFindings | Where-Object AllowsPhoneNotPasskey | ForEach-Object { $_.Id })
+$caOnPhoneNotPasskeyAny = @($caOnRetiringStrength | Where-Object { $_.AuthStrengthId -in $phoneNotPasskeyStrengthIds })
+# Only a strength the policy cannot be satisfied without keeps a passkey user blocked. One
+# offered beside another control under "require one of" is listed apart, not counted.
+$caOnPhoneNotPasskeyStrength = @($caOnPhoneNotPasskeyAny | Where-Object StrengthIsMandatory)
+$caOnPhoneNotPasskeyOptional = @($caOnPhoneNotPasskeyAny | Where-Object { -not $_.StrengthIsMandatory })
+
+# Enabled policies that block the registration page outright or under a condition. The
+# count the sweep carries: above zero means some no-passkey users may never see the nudge.
+$caRegistrationBlocking = @($caRegistrationPolicies |
+    Where-Object { $_.Effect -in @('BlocksRegistration', 'BlocksRegistrationUnderConditions') })
 
 Write-Host 'Reading authentication-method registration report...' -ForegroundColor Cyan
 # $top is held at 500 for the reports endpoint; it rejects larger page sizes on some tenants.
@@ -4027,6 +4203,21 @@ $summary = [PSCustomObject][ordered]@{
     CaPoliciesOnSmsVoiceStrength = if (-not $caReadable) { '(unreadable)' } else {
         (@($caOnRetiringStrength | ForEach-Object { "$($_.DisplayName) [$($_.State)] via strength '$($_.AuthStrengthName)'" }) -join ' | ')
     }
+    # Strengths that accept a phone but no passkey, and the CA policies requiring them.
+    # Needs both reads: either one missing makes the answer unknown, not empty.
+    AuthStrengthsPhoneNotPasskey = if (-not $authStrengthsReadable) { '(unreadable)' } else {
+        (@($authStrengthFindings | Where-Object AllowsPhoneNotPasskey | ForEach-Object { $_.DisplayName }) -join ' | ')
+    }
+    CaPhoneNotPasskeyStrengthEnabled = if (-not ($caReadable -and $authStrengthsReadable)) { $null } else {
+        @($caOnPhoneNotPasskeyStrength | Where-Object State -eq 'enabled').Count
+    }
+    # Policies on the Register security information user action, every state, with the
+    # effect each has on its own terms. A count of 0 means none was found in a complete
+    # read; $null means the read failed. The two must never be confused.
+    CaPoliciesOnRegistration   = if (-not $caReadable) { '(unreadable)' } else {
+        (@($caRegistrationPolicies | ForEach-Object { "$($_.DisplayName) [$($_.State)] $($_.Effect)" }) -join ' | ')
+    }
+    CaRegistrationBlockingEnabled = if (-not $caReadable) { $null } else { $caRegistrationBlocking.Count }
     # The state of the blind spot, stated on every run rather than only when it is closed.
     # A summary that simply omits legacy MFA on a default run reads as a clean tenant.
     LegacyPerUserMfaChecked    = -not [bool]$SkipLegacyPerUserMfa
@@ -4489,6 +4680,50 @@ else {
         if ($summary.LegacyPerUserMfaInForce -lt $summary.EnabledUsersAssessed) {
             Write-Host "    Only $($summary.LegacyPerUserMfaInForce) of $($summary.EnabledUsersAssessed) enabled users are covered by legacy per-user MFA. The remainder may have NO MFA enforcement at all -- a wider problem than the retirement." -ForegroundColor Red
         }
+    }
+}
+
+# Whether the tenant lets the no-passkey users register at all. Two separate questions,
+# both read from data this run already holds: a CA policy on the registration page, and a
+# strength that a passkey cannot satisfy.
+if (-not $caReadable) {
+    Write-Host '  Security-info registration: Conditional Access could not be read, so whether a policy stops passkey registration is UNASSESSED.' -ForegroundColor Yellow
+}
+else {
+    if ($caRegistrationBlocking.Count -gt 0) {
+        $names = ConvertTo-ConsoleSafeText (@($caRegistrationBlocking | ForEach-Object {
+                    "$($_.DisplayName) ($($_.UserScope)$(if ($_.Conditions) { "; when: $($_.Conditions)" }))"
+                }) -join ' | ')
+        Write-Host "  Security-info registration: $($caRegistrationBlocking.Count) enabled polic$(if ($caRegistrationBlocking.Count -eq 1) { 'y blocks' } else { 'ies block' }) the Register security information page: $names." -ForegroundColor Red
+        Write-Host '    Users in their scope are not shown the passkey registration nudge, so they can stay on the no-passkey list however long the campaign runs. Conditions are named, not evaluated.' -ForegroundColor Yellow
+        Write-Host '    https://learn.microsoft.com/entra/identity/authentication/how-to-mfa-registration-campaign#frequently-asked-questions' -ForegroundColor Cyan
+    }
+    $caRegistrationOther = @($caRegistrationPolicies | Where-Object { $_ -notin $caRegistrationBlocking })
+    if ($caRegistrationOther.Count -gt 0) {
+        $names = ConvertTo-ConsoleSafeText (@($caRegistrationOther | ForEach-Object { "$($_.DisplayName) [$($_.State)] $($_.Effect)$(if ($_.GrantKind) { ": $($_.GrantKind)" })" }) -join ' | ')
+        # Report-only, disabled, grant-requiring, and any policy whose target could not be
+        # read -- listed with its effect rather than counted as a block or as clear.
+        Write-Host "  Security-info registration: $($caRegistrationOther.Count) more polic$(if ($caRegistrationOther.Count -eq 1) { 'y is' } else { 'ies are' }) listed without an enabled block: $names." -ForegroundColor Cyan
+    }
+    if ($caRegistrationPolicies.Count -eq 0) {
+        Write-Host '  Security-info registration: no Conditional Access policy targets the Register security information page.' -ForegroundColor Green
+    }
+}
+
+if ($null -ne $summary.CaPhoneNotPasskeyStrengthEnabled -and $summary.CaPhoneNotPasskeyStrengthEnabled -gt 0) {
+    $names = ConvertTo-ConsoleSafeText (@($caOnPhoneNotPasskeyStrength | Where-Object State -eq 'enabled' |
+            ForEach-Object { "$($_.DisplayName) via strength '$($_.AuthStrengthName)'" }) -join ' | ')
+    Write-Host "  Passkey does not satisfy: $($summary.CaPhoneNotPasskeyStrengthEnabled) enabled polic$(if ($summary.CaPhoneNotPasskeyStrengthEnabled -eq 1) { 'y requires a strength that accepts' } else { 'ies require strengths that accept' }) SMS/voice but not a passkey (FIDO2): $names." -ForegroundColor Red
+    Write-Host '    Registering a passkey does not satisfy these. Add passkeys (FIDO2) to the strength, after review, or the users they cover stay blocked after registering.' -ForegroundColor Yellow
+    Write-Host '    https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-experience' -ForegroundColor Cyan
+}
+if ($caReadable -and $authStrengthsReadable) {
+    $optionalEnabled = @($caOnPhoneNotPasskeyOptional | Where-Object State -eq 'enabled')
+    if ($optionalEnabled.Count -gt 0) {
+        $names = ConvertTo-ConsoleSafeText (@($optionalEnabled |
+                ForEach-Object { "$($_.DisplayName) via strength '$($_.AuthStrengthName)' or $($_.GrantAlternatives)" }) -join ' | ')
+        Write-Host "  Passkey does not satisfy, but another control does: $($optionalEnabled.Count) enabled polic$(if ($optionalEnabled.Count -eq 1) { 'y requires' } else { 'ies require' }) one of a phone-not-passkey strength or another grant control: $names." -ForegroundColor Yellow
+        Write-Host '    Not counted above. A user who meets the other control gets through; one who cannot, and holds only a passkey, does not.' -ForegroundColor Yellow
     }
 }
 
