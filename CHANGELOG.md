@@ -171,6 +171,8 @@ Fixes from a pre-merge security review of the passkey exports. No new Graph call
 
 ### Changed
 
+- **README: passkey adoption is easier to find and to read correctly.** "Who has a passkey" now has a table-of-contents row, and the section says where the answer appears (the `PasskeyMethods` column, the summary and HTML cards, the no-passkey campaign list), that every figure is registration rather than use, and that the registration report needs Entra ID P1 or P2, with no fallback if Graph refuses it. Documentation only.
+
 - **The assessment reads Conditional Access once and passes the collection to each report built on it.** `Get-ConditionalAccessMfaReport` now takes `-Policies` instead of calling Graph itself, so a second CA-derived report cannot describe a different read, or succeed where the first failed. No output changes: the samples regenerate byte-identical.
 
 - **CI pins every GitHub Action to a full commit SHA**, with the release it corresponds to as a trailing comment (`actions/checkout@3d3c42e… # v7.0.1`). The repository's Actions policy now requires it, so a tag reference fails the run at startup with no jobs. A tag can be moved to different code after it is reviewed; a SHA cannot. Dependabot still proposes bumps and updates the comment with the SHA.
