@@ -18,7 +18,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | Section | What it covers |
 |---|---|
 | [Overview](#overview) | The retirement timeline, and the two populations people conflate |
-| [Components](#components) | The five scripts, the shared helper, and what each one is for |
+| [Components](#components) | The six scripts, the shared helper, and what each one is for |
 | [Prerequisites](#prerequisites) | Modules, roles, and Graph permissions |
 | [Installation](#installation) | Getting the scripts onto a workstation that will run them |
 | [Get started](#get-started) | The first run against one tenant |
@@ -29,6 +29,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | [Risk classifications](#risk-classifications) | How the five bands are derived |
 | [The window](#the-window) | Entering many tenants without hand-editing a CSV |
 | [Estate roll-up](#estate-roll-up) | One page across every customer in a sweep |
+| [AI client narrative](#ai-client-narrative) | An executive summary drafted by Claude from counts only, with your own API key |
 | [Can they actually move?](#can-they-actually-move) | Whether the destination method is even enabled and in scope for the people being told to move |
 | [Who actually gets stopped](#who-actually-gets-stopped) | The lockout population, which is not the same as the risk bands |
 | [Who has a passkey](#who-has-a-passkey) | Passkey adoption: who has one registered and who does not, and why Windows Hello is not counted |
@@ -136,6 +137,7 @@ Treat `Jan 28, 2027` as an artefact of Microsoft's analyzer rather than a publis
 | `Invoke-EntraSmsVoiceSweep.ps1` | Assess many tenants, with optional concurrency and resume. |
 | `Compare-EntraSmsVoiceAssessment.ps1` | Diff two assessments to see whether the campaign is moving anybody. Reads files only; no Graph, no permissions. |
 | `New-EntraSmsVoiceEstateReport.ps1` | Roll a sweep up into one page ranking every customer. Reads files only. See [Estate roll-up](#estate-roll-up). |
+| `New-EntraSmsVoiceAiNarrative.ps1` | Draft a client executive summary with Claude from one assessment's counts. Opt-in; sends no names. See [AI client narrative](#ai-client-narrative). |
 | `Show-EntraSmsVoiceSweepGui.ps1` | Windows window over the sweep: type in tenants, press Run, get a folder per customer. See [The window](#the-window). |
 | `EntraSmsVoice.TenantProfile.ps1` | Shared helper that loads and validates [Tenant Profiles](#tenant-profiles). Not run directly; the other scripts load it, and stop if it is missing. |
 
@@ -921,6 +923,40 @@ The first two get their own callout bands above the table, because their rows lo
 
 > [!IMPORTANT]
 > This page names every customer in the estate alongside how many of their privileged accounts are about to lose MFA. It is the single highest-value file this project produces and the least suitable for sending anywhere. `.gitignore` covers `EstateReadiness_*.html`, but that is a safety net, not a control.
+
+---
+
+## AI client narrative
+
+The assessment produces numbers. A client wants three sentences and a list of what to do. `New-EntraSmsVoiceAiNarrative.ps1` asks Claude to draft that from one assessment's summary, using your own Claude API key.
+
+```powershell
+# See exactly what would be sent, without sending it (no key needed)
+$summary = .\Get-EntraSmsVoiceMigrationImpact.ps1 -TenantProfile Contoso
+$summary | .\New-EntraSmsVoiceAiNarrative.ps1 -ShowPayload
+
+# Draft the summary
+$env:EP_ANTHROPIC_API_KEY = '<your key>'   # or -ApiKeyName with a SecretManagement vault
+$summary | .\New-EntraSmsVoiceAiNarrative.ps1 -OutputPath .\reports\Contoso\Narrative.html
+```
+
+This is the one script in the project that sends anything to a third party, and it does so only when you run it. Nothing else calls it, and it never contacts Microsoft Graph.
+
+**What leaves the workstation** is a fixed list of counts, yes/no flags, policy state words (`enabled`, `migrationInProgress`) and two dates cut to the day, copied field by field from the summary. Names never go: not users, groups, Conditional Access policies, authentication strengths, domains, file paths or the tenant ID. A field added to the summary later stays home until somebody adds it to the list on purpose, and a value that is not what its field promises (text in a count, a sentence in a state) goes as `null`. `-ShowPayload` prints the request body, so you can show a client what was shared.
+
+**What comes back** is checked before it is used. A reply that was refused, cut off, or missing a field fails the run and writes nothing. Every next step must name the figure it acts on, and the page prints that figure from the tool's own numbers rather than from the model's prose. Everything the model wrote is HTML-encoded. The page opens with *AI-drafted from aggregate counts. Review before sending.*, because it is: the model knows only the counts, and the rules it is given (null is not assessed, registered is not used, no "ready" or "compliant") are instructions, not guarantees.
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `-InputObject` | object | pipeline | The assessment summary. Per-user rows from `-PassThru` can come along; they are ignored. |
+| `-OutputPath` | string | — | The HTML file to write. Required unless `-ShowPayload`. |
+| `-ApiKeyName` | string | — | A [SecretManagement](https://learn.microsoft.com/powershell/utility-modules/secretmanagement/overview) secret holding the key. Without it the key comes from `EP_ANTHROPIC_API_KEY`. |
+| `-ShowPayload` | switch | off | Print the request body and send nothing. |
+| `-Now` | datetime | today | The date the draft is written as of. |
+| `-SkipAclHardening` | switch | off | Leave the file's permissions alone. See [Security](#security). |
+| `-PassThru` | switch | off | Also return the parsed narrative. |
+
+The key is read from `EP_ANTHROPIC_API_KEY` and never from the generic `ANTHROPIC_API_KEY`, so a key exported for another tool is not used, or billed, here. It is never written to the console, a file or an error message. API usage is billed to the key's Anthropic account.
 
 ---
 

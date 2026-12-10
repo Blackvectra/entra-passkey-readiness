@@ -131,13 +131,13 @@ Describe 'Every script hardens its output the same way' {
     # Pester evaluates the Describe body during discovery and the It bodies during the run,
     # so a variable set here is gone by the time an It reads it.
     It 'found <Expected> or more scripts hardening their own output' -TestCases @(
-        @{ Expected = 4; Actual = $hardening.Count; What = 'hardening its output' }
+        @{ Expected = 5; Actual = $hardening.Count; What = 'hardening its output' }
         @{ Expected = 3; Actual = $csvWriters.Count; What = 'guarding a report CSV' }
     ) {
         param($Expected, $Actual, $What)
         # If this drops, the per-script tests below stop covering anything rather than
-        # failing. Four hardening today: the assessment, the sweep, the compare tool, and
-        # the estate report.
+        # failing. Five hardening today: the assessment, the sweep, the compare tool, the
+        # estate report, and the AI narrative.
         $Actual | Should -BeGreaterOrEqual $Expected -Because "the discovery for scripts $What must still find them"
     }
 
@@ -154,7 +154,7 @@ Describe 'Every script hardens its output the same way' {
     }
 
     It 'defines an identical <Helper> in <Name>' -TestCases @(
-        foreach ($s in 'Invoke-EntraSmsVoiceSweep', 'Compare-EntraSmsVoiceAssessment', 'New-EntraSmsVoiceEstateReport') {
+        foreach ($s in 'Invoke-EntraSmsVoiceSweep', 'Compare-EntraSmsVoiceAssessment', 'New-EntraSmsVoiceEstateReport', 'New-EntraSmsVoiceAiNarrative') {
             foreach ($h in 'New-ProtectedDirectory', 'Write-ProtectedFile') {
                 @{ Name = $s; Helper = $h; Path = Join-Path (Split-Path -Parent $PSScriptRoot) "$s.ps1" }
             }
@@ -238,7 +238,7 @@ Describe 'Write-ProtectedFile: no report is readable early or visible half-writt
 
     It 'is the only way <_> writes a report file' -ForEach @(
         'Get-EntraSmsVoiceMigrationImpact.ps1', 'Invoke-EntraSmsVoiceSweep.ps1',
-        'Compare-EntraSmsVoiceAssessment.ps1', 'New-EntraSmsVoiceEstateReport.ps1') {
+        'Compare-EntraSmsVoiceAssessment.ps1', 'New-EntraSmsVoiceEstateReport.ps1', 'New-EntraSmsVoiceAiNarrative.ps1') {
         # Every Export-Csv, Set-Content and Out-File writes to the temporary path a
         # Write-ProtectedFile writer is handed, so no new export can skip the private-first
         # write unnoticed. The sweep's per-job handoff files are the one exception: they

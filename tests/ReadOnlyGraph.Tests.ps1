@@ -7,6 +7,10 @@
 # per-user MFA read goes out as POST /$batch with GET requests inside the envelope. These
 # tests pin both halves: no other verb anywhere in the shipped scripts, and nothing but GET
 # inside the batch.
+#
+# One script is not a Graph client at all: New-EntraSmsVoiceAiNarrative.ps1 POSTs aggregate
+# counts to the Claude Messages API when an operator asks it to. Its POST is allowed in one
+# named function of that one file, and tests/AiNarrative.Tests.ps1 pins what it may send.
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
@@ -50,7 +54,7 @@ BeforeAll {
 
 Describe 'Graph access is read-only' {
 
-    It 'issues no request but GET, apart from the POST /$batch envelope, in any shipped script' {
+    It 'issues no request but GET, apart from the POST /$batch envelope and the opt-in narrative, in any shipped script' {
         $violations = foreach ($file in $script:ShippedScripts) {
             foreach ($command in Get-CommandAst -Path $file.FullName) {
                 $name = $command.GetCommandName()
@@ -70,7 +74,8 @@ Describe 'Graph access is read-only' {
                 # wrapper, and a variable can hold anything: both must be literal.
                 $method = Get-MethodArgument -Command $command
                 $function = Get-EnclosingFunctionName -Ast $command
-                $allowed = $method -eq 'GET' -or ($method -eq 'POST' -and $function -eq 'Invoke-GraphBatch')
+                $allowed = $method -eq 'GET' -or ($method -eq 'POST' -and $function -eq 'Invoke-GraphBatch') -or
+                    ($method -eq 'POST' -and $function -eq 'Invoke-ClaudeMessage' -and $file.Name -eq 'New-EntraSmsVoiceAiNarrative.ps1')
                 if (-not $allowed) {
                     "$($file.Name):$($command.Extent.StartLineNumber) $name -Method $method in $function"
                 }
