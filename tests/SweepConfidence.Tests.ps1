@@ -230,3 +230,46 @@ Describe 'The campaign group import counts reach the estate view' {
         $script:GroupColumns | Should -Not -Contain 'CampaignGroupImportPath'
     }
 }
+
+Describe 'The README documents every sweep summary column' {
+
+    # The README's sweep column table is what a technician reads to interpret the estate
+    # CSV. Columns were added to $columns without a row there, which left the privilege and
+    # no-passkey counts undocumented; this keeps the two in step in both directions.
+    # Both lists are built at discovery, because each test case is one column name.
+
+    BeforeDiscovery {
+        . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+        $script:WrittenColumns = @(Get-ScriptArrayVariable -Path (Get-SweepScriptPath) -Name 'columns')
+
+        $readme = @(Get-Content -LiteralPath (Join-Path (Split-Path -Parent (Get-SweepScriptPath)) 'README.md'))
+        $start = [array]::IndexOf($readme, '#### Sweep summary columns')
+        # The table is the first run of '|' lines after the heading, minus its two header lines.
+        $rows = [System.Collections.Generic.List[string]]::new()
+        if ($start -ge 0) {
+            foreach ($line in $readme[($start + 1)..($readme.Count - 1)]) {
+                if ($line.StartsWith('|')) { $rows.Add($line) }
+                elseif ($rows.Count -gt 0) { break }
+            }
+        }
+        # A row may document several columns at once (`Critical` / `High` / ...); only the
+        # first cell counts, so a column named in another row's meaning is not mistaken for one.
+        $script:DocumentedColumns = @(foreach ($row in ($rows | Select-Object -Skip 2)) {
+                $cell = ($row -split '\|')[1]
+                foreach ($match in [regex]::Matches($cell, '`([A-Za-z0-9_]+)`')) { $match.Groups[1].Value }
+            })
+    }
+
+    It 'finds the table under its heading' -ForEach @(@{ Documented = $script:DocumentedColumns }) {
+        # Without this, a moved heading would leave the reverse direction with no cases.
+        $Documented.Count | Should -BeGreaterThan 0
+    }
+
+    It 'has a row naming <Name>' -ForEach @($script:WrittenColumns | ForEach-Object { @{ Name = $_; Documented = $script:DocumentedColumns } }) {
+        $Documented | Should -Contain $Name
+    }
+
+    It 'documents <Name>, which the sweep writes' -ForEach @($script:DocumentedColumns | ForEach-Object { @{ Name = $_; Written = $script:WrittenColumns } }) {
+        $Written | Should -Contain $Name
+    }
+}

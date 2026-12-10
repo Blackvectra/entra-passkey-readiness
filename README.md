@@ -386,7 +386,8 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 
 | Column | Meaning |
 |---|---|
-| `Customer` | The label from `-CustomerName` or the tenant list, sanitised for use as a folder name. Also what `-Resume` matches on. |
+| `Customer` | The label from `-CustomerName` or the tenant list, sanitized for use as a folder name. What `-Resume` matches on, except in a Tenant Profile sweep. |
+| `TenantProfile` | The Tenant Profile name that produced the row, blank outside a Tenant Profile sweep. Its name only, never its path or contents. What `-Resume` matches on in a Tenant Profile sweep. |
 | `TenantId` | Tenant GUID Graph reported, which is not always the verified domain you supplied |
 | `Status` | `Success` or `Failed`. A failed tenant has an `Error` and empty counts — it is not a tenant with no findings. |
 | `AssessmentConfidence` | `Complete`, `LowerBound`, or `NotAssessed`. See the note above; a `LowerBound` zero is *not measured*, not *clean*. |
@@ -400,8 +401,12 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
+| `NoPasskeyNonprivileged` | Rows in that tenant's `_NoPasskey_Nonprivileged.csv`: known, enabled, in-scope nonprivileged users without a registered passkey. The wider rollout figure. Not everyone without a passkey: privileged users, users missing from the registration report and pattern-excluded users are outside it. |
 | `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The no-passkey exports](#the-no-passkey-exports). |
+| `NoPasskeyPrivilegedOmitted` / `CampaignPrivilegedOmitted` | Privileged users held back from each of those two lists, to be worked by hand. They differ: a privileged user with no phone method is held back from the no-passkey list but was never a campaign candidate. See [Privileged accounts are held back, on purpose](#privileged-accounts-are-held-back-on-purpose). |
 | `CampaignGroupImportCount` / `CampaignGroupUnlicensedOmitted` / `CampaignGroupLicenseUnknownOmitted` | Users in that tenant's `_CampaignGroup_Import.csv`, and the two counts left off it: no license, and license state not returned. Blank, not zero, when the file was withheld. |
+| `PrivilegeDiscoveryComplete` | Whether privileged-account discovery read everything it needs. When it is false, neither targeting list nor the import file was written, and the no-passkey, campaign and import counts on this row are blank, not zero. Check it before trusting any of them. Blank, rather than false, for a `Failed` tenant or a row carried forward from a summary that predates the column. |
+| `PrivilegeDiscoveryGaps` | Why discovery is incomplete: each privilege read that failed, with the likely missing consent or role where the error shows one, and each returned record that could not be attributed to a user. Blank when discovery completed. |
 | `CaRegistrationBlockingEnabled` | Enabled Conditional Access policies that block the Register security information page, outright or under a condition. Above zero, some users on the no-passkey list may never be shown the nudge. Blank when CA could not be read. |
 | `CaPhoneNotPasskeyStrengthEnabled` | Enabled CA policies requiring a strength that accepts SMS/voice but not a passkey, where the strength is mandatory. Users they cover stay blocked after registering a passkey. A policy that offers the strength beside another control under "require one of the selected controls" is not counted, because that control satisfies it alone; the console lists those apart. Blank when CA or the strengths could not be read. |
 | `OldestReportRowUtc` | Age of the oldest registration-report row behind the figures |
