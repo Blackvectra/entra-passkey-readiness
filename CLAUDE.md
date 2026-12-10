@@ -61,7 +61,7 @@ No test contacts a live tenant, and nothing here authorizes one: a live-tenant r
 
 ## Architecture
 
-### The five scripts
+### The six scripts
 
 | Script | Role |
 |---|---|
@@ -70,6 +70,7 @@ No test contacts a live tenant, and nothing here authorizes one: a live-tenant r
 | `Compare-EntraSmsVoiceAssessment.ps1` | Diff two assessments to see whether the campaign moved anybody. Files only — no Graph. |
 | `New-EntraSmsVoiceEstateReport.ps1` | Roll a sweep summary up into one HTML page ranking every customer. Files only. |
 | `Show-EntraSmsVoiceSweepGui.ps1` | WPF window over the sweep. Windows only. |
+| `New-EntraSmsVoiceAiNarrative.ps1` | Opt-in client summary drafted by the Claude API from an allowlist of summary counts. The project's only third-party call; no names leave. `tests/AiNarrative.Tests.ps1` pins the allowlist. Key from `EP_ANTHROPIC_API_KEY` only. |
 
 ### The summary-object contract
 
