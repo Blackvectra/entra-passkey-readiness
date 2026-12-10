@@ -2033,8 +2033,12 @@ function New-HtmlReport {
     $autoEnableDate = [datetime]'2026-09-01'
     $retirementDate = [datetime]'2027-02-01'
     $providerDate = [datetime]'2026-10-30'
-    $daysToAutoEnable = [math]::Max(0, [int]($autoEnableDate - $now).TotalDays)
-    $daysToRetirement = [math]::Max(0, [int]($retirementDate - $now).TotalDays)
+    # Whole calendar days from the run's local date. Casting the fractional TotalDays to
+    # [int] rounded it, so the same day read 53 in the morning and 52 in the afternoon,
+    # and disagreed with the narrative drafted from the same summary.
+    $daysToAutoEnable = [math]::Max(0, ($autoEnableDate - $now.Date).Days)
+    $daysToRetirement = [math]::Max(0, ($retirementDate - $now.Date).Days)
+    $dayWord = { param([int]$Count) if ($Count -eq 1) { '1 day' } else { "$Count days" } }
 
     # A clamped countdown reads '0 days' forever once the date is behind us, next to a
     # sentence still written in the future tense. A client opening this in September 2026
@@ -2043,8 +2047,8 @@ function New-HtmlReport {
     # Both tiles now say which side of the date the run is on.
     $autoEnablePassed = $now -ge $autoEnableDate
     $retirementPassed = $now -ge $retirementDate
-    $autoEnableCount = if ($autoEnablePassed) { 'In effect' } else { "$daysToAutoEnable days" }
-    $retirementCount = if ($retirementPassed) { 'Passed' } else { "$daysToRetirement days" }
+    $autoEnableCount = if ($autoEnablePassed) { 'In effect' } else { & $dayWord $daysToAutoEnable }
+    $retirementCount = if ($retirementPassed) { 'Passed' } else { & $dayWord $daysToRetirement }
     $autoEnableText = if ($autoEnablePassed) {
         'users in SMS or voice scope have been auto-enabled for passkeys and are nudged to register at MFA sign-in. Anyone still listed below was not moved before the date.'
     } else {

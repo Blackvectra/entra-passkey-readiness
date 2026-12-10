@@ -379,3 +379,31 @@ Describe 'New-HtmlReport' {
         }
     }
 }
+
+Describe 'The countdown tiles count whole calendar days' {
+    # The retirement tile rounded a fractional day count: an afternoon run on 10 December
+    # 2026 read 52.25 days and printed 52, a morning run printed 53, and the narrative
+    # drafted from the same summary said 53. A countdown to a date counts dates.
+
+    It 'shows 53 days on 10 December 2026 at <_>:00 local time' -ForEach @(0, 6, 11, 13, 18, 23) {
+        $hour = $_
+        $path = Join-Path ([System.IO.Path]::GetTempPath()) ("countdown-" + [guid]::NewGuid() + '.html')
+        try {
+            $at = [datetime]::new(2026, 12, 10, $hour, 30, 0, [System.DateTimeKind]::Local)
+            New-HtmlReport -Summary (New-TestSummary @{ AssessmentTimeUtc = $at }) -Rows @() -Path $path -SkipAclHardening | Out-Null
+            $html = Get-Content -LiteralPath $path -Raw
+            $html | Should -Match '<div class="d">53 days</div><div class="t"><strong>1 February 2027</strong>'
+        }
+        finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'shows 1 day on the evening before retirement, not 0' {
+        $path = Join-Path ([System.IO.Path]::GetTempPath()) ("countdown-" + [guid]::NewGuid() + '.html')
+        try {
+            $at = [datetime]::new(2027, 1, 31, 20, 0, 0, [System.DateTimeKind]::Local)
+            New-HtmlReport -Summary (New-TestSummary @{ AssessmentTimeUtc = $at }) -Rows @() -Path $path -SkipAclHardening | Out-Null
+            (Get-Content -LiteralPath $path -Raw) | Should -Match '<div class="d">1 day</div><div class="t"><strong>1 February 2027</strong>'
+        }
+        finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    }
+}

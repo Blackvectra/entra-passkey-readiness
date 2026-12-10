@@ -553,6 +553,22 @@ Describe 'The script end to end, with the API mocked' {
         $request.messages[0].content | Should -Match '"BlockedAtRetirement": 27'
     }
 
+    It 'counts from the local calendar date when -Now is not given' {
+        # The default was the UTC clock, so an evening run west of UTC dated the payload
+        # tomorrow and counted a day fewer than the HTML report drafted from the same summary.
+        $env:EP_ANTHROPIC_API_KEY = $null
+        Mock Invoke-RestMethod { throw 'no request expected' }
+        $before = (Get-Date).Date
+        $shown = New-FixtureSummary | & $script:NarrativePath -ShowPayload 6>$null
+        $after = (Get-Date).Date
+        $request = ($shown -join "`n") | ConvertFrom-Json
+        $sent = [regex]::Match($request.messages[0].content, '"Today": "(\d{4}-\d{2}-\d{2})"').Groups[1].Value
+        # Either side of a local midnight crossed during the call is correct.
+        $sent | Should -BeIn @($before.ToString('yyyy-MM-dd'), $after.ToString('yyyy-MM-dd'))
+        $days = [regex]::Match($request.messages[0].content, '"DaysUntilRetirement": (-?\d+)').Groups[1].Value
+        [int]$days | Should -Be ([datetime]'2027-02-01' - [datetime]$sent).Days
+    }
+
     It 'stops before any request when no key is set, and names where to put one' {
         $env:EP_ANTHROPIC_API_KEY = $null
         # Stands in for the default vault, so a key stored on the machine running the tests

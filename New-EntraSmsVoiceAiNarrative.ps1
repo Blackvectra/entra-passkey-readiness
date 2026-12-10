@@ -69,8 +69,10 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'ShowPayload')]
     [switch]$ShowPayload,
 
+    # Local wall-clock time, read for its calendar date: the HTML report counts days from the
+    # run's local date, and a UTC default dated an evening run west of UTC tomorrow.
     [Parameter()]
-    [datetime]$Now = [datetime]::UtcNow,
+    [datetime]$Now = [datetime]::Now,
 
     [Parameter(ParameterSetName = 'Write')]
     [switch]$SkipAclHardening,
@@ -512,7 +514,7 @@ begin {
                 Today                 = $today.ToString('yyyy-MM-dd')
                 PasskeyAutoEnablement = $passkeyAutoEnablement.ToString('yyyy-MM-dd')
                 SmsVoiceRetirement    = $smsVoiceRetirement.ToString('yyyy-MM-dd')
-                DaysUntilRetirement   = [int]($smsVoiceRetirement - $today).TotalDays
+                DaysUntilRetirement   = ($smsVoiceRetirement - $today).Days
             }
             Assessment = $assessment
             DataChecks = @(Get-NarrativeDataCheck -Assessment $assessment)
