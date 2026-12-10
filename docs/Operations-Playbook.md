@@ -167,7 +167,7 @@ Detection covers directory roles held directly or through a group, active or PIM
 
 The work after the file is manual and stays manual: review it, create the security group, add the members, confirm passkeys are enabled and the users are inside that policy's scope, then configure the registration campaign. This tool writes nothing to a tenant.
 
-For an estate, rank on the sweep summary's `NoPasskeyNonprivileged` and `CampaignCandidates`, and check `PrivilegeDiscoveryComplete` before trusting either — a tenant whose detection failed shows blank, not zero.
+For an estate, rank on the sweep summary's `NoPasskeyNonprivileged` and `CampaignCandidates`, and check `PrivilegeDiscoveryComplete` before trusting either — a tenant whose detection failed shows blank, not zero. `CampaignGroupImportCount` is how many of each tenant's no-passkey users can go straight into the campaign group; a tenant with `CampaignGroupUnlicensedOmitted` or `CampaignGroupLicenseUnknownOmitted` above zero has users to resolve before its import file covers them.
 
 ### 4. Report
 
