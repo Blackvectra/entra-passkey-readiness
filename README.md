@@ -31,6 +31,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | [Estate roll-up](#estate-roll-up) | One page across every customer in a sweep |
 | [Can they actually move?](#can-they-actually-move) | Whether the destination method is even enabled and in scope for the people being told to move |
 | [Who actually gets stopped](#who-actually-gets-stopped) | The lockout population, which is not the same as the risk bands |
+| [Who has a passkey](#who-has-a-passkey) | Passkey adoption: who has one registered and who does not, and why Windows Hello is not counted |
 | [Coverage](#coverage-who-this-actually-finds) | Exactly who this finds, and who it does not |
 | [Legacy per-user MFA](#legacy-per-user-mfa) | The exposure the modern policy cannot see |
 | [Service accounts](#service-accounts-and-shared-mailboxes) | Keeping non-human accounts out of the work queue |
@@ -82,8 +83,9 @@ The per-user rows are most of the picture, but not all of it. A run also checks 
 | What each user has registered | ✅ Per-user, including guests |
 | Legacy per-user MFA (enabled/enforced) | ✅ Per-user, on every run |
 | Legacy MFA **service settings** page and legacy **SSPR methods** page | ⚠️ No API exists. The run reads the policy migration state instead: anything short of `migrationComplete` means both pages still apply, and the console prints the exact portal paths to check |
-| Authentication strengths permitting SMS/voice combinations | ✅ Named in the summary, with strengths that have *nothing else left* flagged as unsatisfiable |
+| Authentication strengths permitting SMS/voice combinations | ✅ Named in the summary, with strengths that have *nothing else left* flagged as unsatisfiable, and those that accept a phone but **not a passkey** flagged separately: [registering a passkey does not satisfy them](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-experience) |
 | Conditional Access MFA enforcement | ✅ Inventory by name and state — whether any enabled policy requires MFA at all, and whether one grants through a retiring strength. Assignments/exclusions are not evaluated |
+| Conditional Access on **Register security information** | ✅ Every policy on that user action, with its effect: blocks registration, blocks under named conditions, requires a grant, report-only or disabled. A policy blocking the page [suppresses the passkey registration nudge](https://learn.microsoft.com/entra/identity/authentication/how-to-mfa-registration-campaign#frequently-asked-questions) for the users it covers. Conditions are named, not evaluated, and the effect on the 2027-02-01 retirement prompt is not claimed |
 
 Out of scope by Microsoft's own definition: Azure AD B2C tenants (excluded from the retirement), Microsoft Entra External ID (separate retirement, announced later), and third-party MFA providers (unaffected unless the user is also enabled for Entra SMS/voice — which the per-user rows already catch).
 
@@ -393,6 +395,8 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
 | `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The no-passkey exports](#the-no-passkey-exports). |
+| `CaRegistrationBlockingEnabled` | Enabled Conditional Access policies that block the Register security information page, outright or under a condition. Above zero, some users on the no-passkey list may never be shown the nudge. Blank when CA could not be read. |
+| `CaPhoneNotPasskeyStrengthEnabled` | Enabled CA policies requiring a strength that accepts SMS/voice but not a passkey, where the strength is mandatory. Users they cover stay blocked after registering a passkey. A policy that offers the strength beside another control under "require one of the selected controls" is not counted, because that control satisfies it alone; the console lists those apart. Blank when CA or the strengths could not be read. |
 | `OldestReportRowUtc` | Age of the oldest registration-report row behind the figures |
 | `AssessmentTimeUtc` | When this tenant was actually assessed. Differs from the file's timestamp for rows `-Resume` carried forward. |
 | `ReportPath` | Where that tenant's per-user export was written |
@@ -815,6 +819,18 @@ Run it with `-IncludeUnaffected` to get the whole tenant. Without that switch th
 Those users show blank in `PasskeyMethods` while still naming their method in `AllMethodsRegistered`, so "no passkey" never reads as "no protection".
 
 A user with no row in the registration report is counted in neither figure. Their passkey state is unknown, not absent, and counting them as needing one would overstate the work by exactly the number of people nobody can assess. `UsersMissingFromReport` reports them, and the identity `UsersWithPasskey + UsersWithoutPasskey + UsersMissingFromReport = EnabledUsersAssessed` holds on every run.
+
+**Where the answer appears.** One run gives the adoption figure three ways, all from the same rows:
+
+| Output | What it gives you |
+|---|---|
+| Assessment CSV, `PasskeyMethods` | Per user. With `-IncludeUnaffected`, the whole enabled tenant; filter blank for who still needs one. `AllMethodsRegistered` beside it is the full method list, Windows Hello and Authenticator included. |
+| Summary and `-HtmlReport` | `UsersWithPasskey` and `UsersWithoutPasskey`, shown in the HTML as the "Hold a passkey" and "No passkey" cards. |
+| `<stem>_NoPasskey_Nonprivileged.csv` | The campaign list: known, enabled, in-scope nonprivileged users without a passkey. Privileged accounts are held out of it but still appear in the assessment CSV. See [The no-passkey exports](#the-no-passkey-exports). |
+
+**Registered is not used.** Every figure here comes from registration. Nothing in a run reads which method a user signed in with, whether the passkey policy covers them, or whether a sign-in succeeded, so a populated `PasskeyMethods` is not evidence of adoption in use. The Authentication methods **Activity** blade's Usage tab answers that question.
+
+**Licensing.** The registration data is the same source as that Activity blade, which Microsoft lists as requiring Microsoft Entra ID P1 or P2 ([Authentication Methods Activity: permissions and licenses](https://learn.microsoft.com/entra/identity/authentication/howto-authentication-methods-activity#permissions-and-licenses)). The assessment has no fallback for that read: if Graph refuses it, the run stops there rather than writing a roster with everyone missing.
 
 ### Preferred method vs. registered methods
 

@@ -813,6 +813,10 @@ end {
             # than 0 -- so this column is what tells an estate reader which it is.
             PrivilegeDiscoveryComplete = & $get 'PrivilegeDiscoveryComplete'
             PrivilegeDiscoveryGaps     = & $get 'PrivilegeDiscoveryGaps'
+            # Whether the tenant lets those users register at all. Blank when CA (or, for the
+            # second, the strengths) could not be read -- never 0, which would read as clear.
+            CaRegistrationBlockingEnabled    = & $get 'CaRegistrationBlockingEnabled'
+            CaPhoneNotPasskeyStrengthEnabled = & $get 'CaPhoneNotPasskeyStrengthEnabled'
             OldestReportRowUtc         = & $get 'OldestReportRowUtc'
             # When this tenant was actually assessed, which is not the same as when the
             # summary file was written. -Resume copies a successful row forward verbatim
@@ -1115,7 +1119,8 @@ end {
         'BlockedAdminsAtRetirement', 'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'NoPasskeyNonprivileged',
         'CampaignCandidates', 'NoPasskeyPrivilegedOmitted', 'CampaignPrivilegedOmitted',
-        'PrivilegeDiscoveryComplete', 'PrivilegeDiscoveryGaps', 'OldestReportRowUtc',
+        'PrivilegeDiscoveryComplete', 'PrivilegeDiscoveryGaps',
+        'CaRegistrationBlockingEnabled', 'CaPhoneNotPasskeyStrengthEnabled', 'OldestReportRowUtc',
         'AssessmentTimeUtc', 'ReportPath', 'Error'
     )
 

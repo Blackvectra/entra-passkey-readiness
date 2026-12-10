@@ -260,6 +260,13 @@ $summary = [PSCustomObject][ordered]@{
     # manual-check wording a reader is most likely to encounter.
     PolicyMigrationState       = 'migrationInProgress'
     CaPoliciesRequiringMfa     = 'Require MFA for all users [enabled]'
+    # The common real-world registration policy, so the sample shows the nudge warning:
+    # a block on the security-info page outside trusted locations. Its condition is named,
+    # never evaluated, exactly as a run reports it.
+    CaPoliciesOnRegistration   = 'Register security info from trusted networks only [enabled] BlocksRegistrationUnderConditions'
+    CaRegistrationBlockingEnabled = 1
+    AuthStrengthsPhoneNotPasskey = ''
+    CaPhoneNotPasskeyStrengthEnabled = 0
     SmsPolicyState             = 'enabled'
     VoicePolicyState           = 'enabled'
     SmsPolicyInclude           = 'group: All Staff (Sydney)'
