@@ -25,6 +25,12 @@ BeforeAll {
         '_CampaignGroup_Import\.csv$'
         '_TicketHistory\.json$'
         '^TicketHistory\.json$'
+        # Passkey campaign: the audience and its excluded list name every active user; the
+        # plan and change record name the group, its members and the break-glass accounts.
+        '_CampaignAudience\.csv$'
+        '_Excluded\.csv$'
+        '_CampaignPlan\.json$'
+        '_CampaignChange\.json$'
     )
 }
 

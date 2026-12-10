@@ -24,7 +24,7 @@ Both are from `CONTRIBUTING.md` and are load-bearing, not aspirational.
 
 **1. Never commit live tenant evidence.** Exports carry UPNs, admin status, registered methods, and a per-user statement of who cannot satisfy MFA — a targeting list. `.gitignore` blocks the default output filenames and `tests/RepoHygiene.Tests.ps1` fails the build if something export-shaped appears outside `examples/`. Both are safety nets, not controls. Everything in `examples/` is fictional (`*-example.com` domains, invented names). Before committing, grep the staged diff for any real customer identifier.
 
-**2. This tool does not write.** Every Graph call is a GET, and that is the product — it is what makes the tool safe to run against a customer tenant during business hours with no change window. Several designs exist only to preserve this: the action list writes a CSV of who belongs in a migration group rather than creating the group; `-ExportFixScript` writes a remediation script to disk for a human to read and run rather than running it. A change that needs a write needs an issue first.
+**2. This tool does not write**, with one named exception. Every Graph call is a GET, and that is the product — it is what makes the tool safe to run against a customer tenant during business hours with no change window. Several designs exist only to preserve this: the action list writes a CSV of who belongs in a migration group rather than creating the group; `-ExportFixScript` writes a remediation script to disk for a human to read and run rather than running it. A change that needs a write needs an issue first. The exception is `Set-EntraPasskeyCampaign.ps1` ([ADR 0003](docs/adr/0003-passkey-campaign-writes.md)): group, members (add only) and registration campaign, only with `-Apply`, every write call inside `ShouldProcess`, preview signs in with read scopes. `tests/ReadOnlyGraph.Tests.ps1` allows its `Invoke-GraphPost`/`Invoke-GraphPatch` in that file alone; `tests/PasskeyCampaign.Tests.ps1` enforces the guard. Do not add a write to it or anywhere else without a new ADR.
 
 ## Commands
 
@@ -53,7 +53,7 @@ Invoke-Pester -Path ./tests -FullNameFilter '*Test-OnlyPhoneBasedMfa*'
 
 PowerShell 7.4+, enforced by `#Requires`. `Microsoft.Graph.Authentication` is the only runtime dependency.
 
-Six delegated read scopes, requested by `Connect-AssessmentGraph` (the operator never runs `Connect-MgGraph`): `Policy.Read.All`, `AuditLog.Read.All`, `User.Read.All`, `GroupMember.Read.All`, `RoleManagement.Read.Directory`, `PrivilegedEligibilitySchedule.Read.AzureADGroup`. Recommended role is Global Reader; Security Reader is refused the PIM for Groups read on role-assignable groups. App-only runs need the same six as application permissions; a test keeps the README, playbook and sweep help in step with the list in the script. Never add a write scope.
+Six delegated read scopes, requested by `Connect-AssessmentGraph` (the operator never runs `Connect-MgGraph`): `Policy.Read.All`, `AuditLog.Read.All`, `User.Read.All`, `GroupMember.Read.All`, `RoleManagement.Read.Directory`, `PrivilegedEligibilitySchedule.Read.AzureADGroup`. Recommended role is Global Reader; Security Reader is refused the PIM for Groups read on role-assignable groups. App-only runs need the same six as application permissions; a test keeps the README, playbook and sweep help in step with the list in the script. Never add a write scope to the assessment; only `Set-EntraPasskeyCampaign.ps1 -Apply` requests write scopes.
 
 An existing Graph session is reused only when its tenant GUID equals `-TenantId`. A domain passed as `-TenantId` always signs in fresh: matching on the account's domain once accepted a guest session in another customer's tenant.
 
@@ -61,7 +61,7 @@ No test contacts a live tenant, and nothing here authorizes one: a live-tenant r
 
 ## Architecture
 
-### The six scripts
+### The scripts
 
 | Script | Role |
 |---|---|
@@ -71,6 +71,10 @@ No test contacts a live tenant, and nothing here authorizes one: a live-tenant r
 | `New-EntraSmsVoiceEstateReport.ps1` | Roll a sweep summary up into one HTML page ranking every customer. Files only. |
 | `Show-EntraSmsVoiceSweepGui.ps1` | WPF window over the sweep. Windows only. |
 | `New-EntraSmsVoiceAiNarrative.ps1` | Opt-in client summary drafted by the Claude API from an allowlist of summary counts. The project's only third-party call; no names leave. `tests/AiNarrative.Tests.ps1` pins the allowlist. Key from `EP_ANTHROPIC_API_KEY` only. |
+| `Get-EntraPasskeyCampaignAudience.ps1` | Active users of one tenant for a passkey registration campaign, plus every excluded account with reasons. Read-only; `User.Read.All`, `AuditLog.Read.All`. Its `$phoneMethods`/`$passkeyMethods` are copies a test holds equal to the assessment's. |
+| `Set-EntraPasskeyCampaign.ps1` | Group + members + registration campaign from that audience. The only writer; preview by default. Runbook: `docs/Passkey-Campaign.md`. |
+
+The two campaign scripts do not load `EntraSmsVoice.TenantProfile.ps1`; their shared helpers (`Get-PropertyValue`, `Invoke-GraphGet`, `Get-GraphCollection`, `Write-ProtectedFile`, ...) are verbatim copies of the assessment's, and tests compare them.
 
 ### The summary-object contract
 

@@ -3,6 +3,10 @@
 
 # Covers the claim that the tools only read from Microsoft Graph.
 #
+# One script is the declared exception: Set-EntraPasskeyCampaign.ps1 writes a group and the
+# registration campaign, and only with -Apply. It is named here, by file and by function, so
+# the exception cannot spread to another script unnoticed.
+#
 # The claim has one honest exception: JSON batching is a POST by protocol, so the legacy
 # per-user MFA read goes out as POST /$batch with GET requests inside the envelope. These
 # tests pin both halves: no other verb anywhere in the shipped scripts, and nothing but GET
@@ -74,7 +78,13 @@ Describe 'Graph access is read-only' {
                 # wrapper, and a variable can hold anything: both must be literal.
                 $method = Get-MethodArgument -Command $command
                 $function = Get-EnclosingFunctionName -Ast $command
-                $allowed = $method -eq 'GET' -or ($method -eq 'POST' -and $function -eq 'Invoke-GraphBatch') -or
+                # The one script that writes (docs/adr/0003-passkey-campaign-writes.md) does so
+                # only through its two named write functions, each with a literal verb.
+                # tests/PasskeyCampaign.Tests.ps1 holds every call to them behind -Apply and
+                # ShouldProcess; this keeps any other write from appearing anywhere else.
+                $campaignWrite = $file.Name -eq 'Set-EntraPasskeyCampaign.ps1' -and
+                    (($method -eq 'POST' -and $function -eq 'Invoke-GraphPost') -or ($method -eq 'PATCH' -and $function -eq 'Invoke-GraphPatch'))
+                $allowed = $method -eq 'GET' -or ($method -eq 'POST' -and $function -eq 'Invoke-GraphBatch') -or $campaignWrite -or
                     ($method -eq 'POST' -and $function -eq 'Invoke-ClaudeMessage' -and $file.Name -eq 'New-EntraSmsVoiceAiNarrative.ps1')
                 if (-not $allowed) {
                     "$($file.Name):$($command.Extent.StartLineNumber) $name -Method $method in $function"

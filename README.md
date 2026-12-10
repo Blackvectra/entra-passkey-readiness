@@ -18,7 +18,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | Section | What it covers |
 |---|---|
 | [Overview](#overview) | The retirement timeline, and the two populations people conflate |
-| [Components](#components) | The six scripts, the shared helper, and what each one is for |
+| [Components](#components) | The scripts, the shared helper, and what each one is for |
 | [Prerequisites](#prerequisites) | Modules, roles, and Graph permissions |
 | [Installation](#installation) | Getting the scripts onto a workstation that will run them |
 | [Get started](#get-started) | The first run against one tenant |
@@ -37,6 +37,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | [Legacy per-user MFA](#legacy-per-user-mfa) | The exposure the modern policy cannot see |
 | [Service accounts](#service-accounts-and-shared-mailboxes) | Keeping non-human accounts out of the work queue |
 | [Fixing what it finds](#fixing-what-it-finds) | A reviewed script, never an automatic write |
+| [Passkey registration campaign](#passkey-registration-campaign) | Active users into a group, and the registration campaign pointed at it |
 | [Troubleshooting](#troubleshooting) | Common failures and what they mean |
 | [Known limitations](#known-limitations) | Read before presenting results to a client |
 | [Contributing](#contributing) | Tests, linting, and the read-only contract |
@@ -50,6 +51,7 @@ Further reading, all in [docs/](docs):
 | [Risk Classification](docs/Risk-Classification.md) | The full derivation of the five bands, and the control-framework mapping |
 | [MFA Enforcement](docs/MFA-Enforcement.md) | Why a Conditional Access policy is not the same as MFA being enforced |
 | [Microsoft Migration Background](docs/Microsoft-Migration-Background.md) | Microsoft's own timeline, and where SMS and voice can hide in a tenant |
+| [Passkey Campaign](docs/Passkey-Campaign.md) | Runbook: find active users, group them, and run the passkey registration campaign |
 
 ---
 
@@ -139,10 +141,12 @@ Treat `Jan 28, 2027` as an artefact of Microsoft's analyzer rather than a publis
 | `New-EntraSmsVoiceEstateReport.ps1` | Roll a sweep up into one page ranking every customer. Reads files only. See [Estate roll-up](#estate-roll-up). |
 | `New-EntraSmsVoiceAiNarrative.ps1` | Draft a client executive summary with Claude from one assessment's counts. Opt-in; sends no names. See [AI client narrative](#ai-client-narrative). |
 | `Show-EntraSmsVoiceSweepGui.ps1` | Windows window over the sweep: type in tenants, press Run, get a folder per customer. See [The window](#the-window). |
+| `Get-EntraPasskeyCampaignAudience.ps1` | List one tenant's active users for a passkey registration campaign, and everyone left out with the reason. Read-only. See [Passkey registration campaign](#passkey-registration-campaign). |
+| `Set-EntraPasskeyCampaign.ps1` | Put that audience in a security group and point the registration campaign at it. **The one script that writes**, and only with `-Apply`; it previews by default. |
 | `EntraSmsVoice.TenantProfile.ps1` | Shared helper that loads and validates [Tenant Profiles](#tenant-profiles). Not run directly; the other scripts load it, and stop if it is missing. |
 
 > [!IMPORTANT]
-> Keep the scripts together in one folder. Every script loads `EntraSmsVoice.TenantProfile.ps1` from its own folder, so copying a single `.ps1` elsewhere, or pasting it into a console, no longer works. See [ADR 0001](docs/adr/0001-shared-tenant-profile-helper.md).
+> Keep the scripts together in one folder. Every assessment script loads `EntraSmsVoice.TenantProfile.ps1` from its own folder, so copying a single `.ps1` elsewhere, or pasting it into a console, no longer works. See [ADR 0001](docs/adr/0001-shared-tenant-profile-helper.md).
 
 ---
 
@@ -1107,6 +1111,25 @@ You get `..._Remediation.ps1` beside the CSVs: one commented block per actionabl
 4. **Only then remove the phone method.** This line is commented out and it is last, because removing a phone before a replacement is confirmed working is precisely the lockout this whole tool exists to prevent.
 
 The commands need `UserAuthenticationMethod.ReadWrite.All` and `Policy.ReadWrite.AuthenticationMethod` — write permissions, well beyond the read-only set the assessment ran with. That escalation is yours to make deliberately.
+
+---
+
+## Passkey registration campaign
+
+The assessment tells you who is exposed; the campaign gets people registered. Two scripts, one tenant at a time:
+
+```powershell
+# 1. Read-only: active members (enabled, licensed, signed in within 30 days), break-glass and named service accounts out
+./Get-EntraPasskeyCampaignAudience.ps1 -TenantId contoso-example.com -BreakGlassUpn bg01@contoso-example.com -ExcludeUpnPattern '^svc-'
+
+# 2. Preview the group and campaign change (read-only sign-in, saves the plan as JSON)
+./Set-EntraPasskeyCampaign.ps1 -TenantId <tenant GUID> -AudiencePath <audience CSV> -BreakGlassUpn bg01@contoso-example.com
+
+# 3. Apply it, confirming each change
+./Set-EntraPasskeyCampaign.ps1 -TenantId <tenant GUID> -AudiencePath <audience CSV> -BreakGlassUpn bg01@contoso-example.com -Apply
+```
+
+`Set-EntraPasskeyCampaign.ps1` is the only script here that changes a tenant ([ADR 0003](docs/adr/0003-passkey-campaign-writes.md)): it creates or reuses a security group, adds members (never removes), and sets the registration campaign to passkeys for that group with break-glass accounts excluded. It skips the campaign step when the passkey (FIDO2) policy would make the nudge a no-op, and it does not change passkey profiles, Conditional Access, or the SMS and voice methods. The full runbook, including the synced versus device-bound decision and why SMS still works until Conditional Access requires a phishing-resistant strength, is [docs/Passkey-Campaign.md](docs/Passkey-Campaign.md).
 
 ---
 
