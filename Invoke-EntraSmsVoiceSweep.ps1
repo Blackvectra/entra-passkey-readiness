@@ -808,6 +808,13 @@ end {
             NoPasskeyNonprivileged     = & $get 'NoPasskeyNonprivileged'
             NoPasskeyPrivilegedOmitted = & $get 'NoPasskeyPrivilegedOmitted'
             CampaignPrivilegedOmitted  = & $get 'CampaignPrivilegedOmitted'
+            # The Entra group import file sizes the rollout that can actually be enrolled:
+            # licensed users only. The two left-off counts are what a technician resolves
+            # first (assign a license, or find out why the license read failed). Blank, not 0,
+            # when the file was withheld; the file itself sits beside ReportPath.
+            CampaignGroupImportCount           = & $get 'CampaignGroupImportCount'
+            CampaignGroupUnlicensedOmitted     = & $get 'CampaignGroupUnlicensedOmitted'
+            CampaignGroupLicenseUnknownOmitted = & $get 'CampaignGroupLicenseUnknownOmitted'
             # Whether the two counts above can be trusted at all. A tenant whose role reads
             # failed publishes no targeting list, and its campaign columns read blank rather
             # than 0 -- so this column is what tells an estate reader which it is.
@@ -1119,6 +1126,7 @@ end {
         'BlockedAdminsAtRetirement', 'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'NoPasskeyNonprivileged',
         'CampaignCandidates', 'NoPasskeyPrivilegedOmitted', 'CampaignPrivilegedOmitted',
+        'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted',
         'PrivilegeDiscoveryComplete', 'PrivilegeDiscoveryGaps',
         'CaRegistrationBlockingEnabled', 'CaPhoneNotPasskeyStrengthEnabled', 'OldestReportRowUtc',
         'AssessmentTimeUtc', 'ReportPath', 'Error'

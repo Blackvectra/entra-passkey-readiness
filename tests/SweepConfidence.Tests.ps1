@@ -178,3 +178,55 @@ Describe 'The security-info registration findings reach the estate view' {
         $row.CaRegistrationBlockingEnabled | Should -Not -Be 0
     }
 }
+
+Describe 'The campaign group import counts reach the estate view' {
+
+    # The assessment has written <stem>_CampaignGroup_Import.csv and its three counts since
+    # the licensed-user split, but the sweep carried none of them, so an estate reader could
+    # not see which tenants' import files had users left off for want of a license.
+
+    BeforeAll {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Get-SweepScriptPath), [ref]$null, [ref]$null)
+        $assignment = $ast.FindAll({
+                $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $args[0].Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                $args[0].Left.VariablePath.UserPath -eq 'columns'
+            }, $true) | Select-Object -First 1
+        $script:GroupColumns = @([scriptblock]::Create($assignment.Right.Extent.Text).Invoke())
+    }
+
+    It 'carries <_> onto the row and into the written columns' -ForEach @(
+        'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted'
+    ) {
+        $summary = New-Summary
+        $summary | Add-Member -NotePropertyName $_ -NotePropertyValue 3
+        $row = New-SweepResultRow -Label 'Contoso' -TenantId 'contoso.org' -Status 'Success' -Summary $summary
+        $row.$_ | Should -Be 3
+        $script:GroupColumns | Should -Contain $_
+    }
+
+    It 'keeps a measured zero as zero' {
+        $summary = New-Summary
+        $summary | Add-Member -NotePropertyName 'CampaignGroupUnlicensedOmitted' -NotePropertyValue 0
+        $row = New-SweepResultRow -Label 'Contoso' -TenantId 'contoso.org' -Status 'Success' -Summary $summary
+        $row.CampaignGroupUnlicensedOmitted | Should -Be 0
+        $row.CampaignGroupUnlicensedOmitted | Should -BeOfType [int]
+    }
+
+    It 'leaves the counts blank, never zero, when the import file was withheld' {
+        # The assessment sets all three to $null when privilege discovery was incomplete and
+        # no import file was written; a 0 would read as a tenant with nobody to import.
+        $summary = New-Summary
+        foreach ($name in 'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted') {
+            $summary | Add-Member -NotePropertyName $name -NotePropertyValue $null
+        }
+        $row = New-SweepResultRow -Label 'Contoso' -TenantId 'contoso.org' -Status 'Success' -Summary $summary
+        $row.CampaignGroupImportCount | Should -BeNullOrEmpty
+        $row.CampaignGroupImportCount | Should -Not -Be 0
+    }
+
+    It 'does not duplicate the import file path, which sits beside ReportPath' {
+        $script:GroupColumns | Should -Not -Contain 'CampaignGroupImportPath'
+    }
+}

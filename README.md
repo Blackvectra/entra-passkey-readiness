@@ -401,6 +401,7 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
 | `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The no-passkey exports](#the-no-passkey-exports). |
+| `CampaignGroupImportCount` / `CampaignGroupUnlicensedOmitted` / `CampaignGroupLicenseUnknownOmitted` | Users in that tenant's `_CampaignGroup_Import.csv`, and the two counts left off it: no license, and license state not returned. Blank, not zero, when the file was withheld. |
 | `CaRegistrationBlockingEnabled` | Enabled Conditional Access policies that block the Register security information page, outright or under a condition. Above zero, some users on the no-passkey list may never be shown the nudge. Blank when CA could not be read. |
 | `CaPhoneNotPasskeyStrengthEnabled` | Enabled CA policies requiring a strength that accepts SMS/voice but not a passkey, where the strength is mandatory. Users they cover stay blocked after registering a passkey. A policy that offers the strength beside another control under "require one of the selected controls" is not counted, because that control satisfies it alone; the console lists those apart. Blank when CA or the strengths could not be read. |
 | `OldestReportRowUtc` | Age of the oldest registration-report row behind the figures |
@@ -617,7 +618,7 @@ Still outside this definition, and said so on the console: privilege granted by 
 - Every assessment row reads `PrivilegeSource` = `(not determined)` rather than blank, so no row asserts a user is unprivileged.
 - The console and the summary name the failing read and the consent to grant.
 
-For a whole estate, the sweep summary carries `NoPasskeyNonprivileged`, `CampaignCandidates`, both omitted counts, and `PrivilegeDiscoveryComplete` per tenant — so a tenant whose detection failed is visibly different from one with nothing to do.
+For a whole estate, the sweep summary carries `NoPasskeyNonprivileged`, `CampaignCandidates`, both omitted counts, the three campaign group import counts, and `PrivilegeDiscoveryComplete` per tenant — so a tenant whose detection failed is visibly different from one with nothing to do.
 
 ### Ticket queue for your PSA
 
