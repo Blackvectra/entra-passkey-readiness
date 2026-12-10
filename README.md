@@ -603,7 +603,7 @@ Detection is by role assignment only — never from a naming pattern, a job titl
 |---|---|
 | ✅ Active role assigned directly to a user | `/roleManagement/directory/roleAssignments` |
 | ✅ Active role assigned to a role-assignable group, expanded transitively to its enabled members | the same, plus `transitiveMembers` |
-| ✅ PIM-eligible directory role held directly by a user | `/roleManagement/directory/roleEligibilityScheduleInstances` |
+| ✅ PIM-eligible directory role held directly by a user. In a tenant without Entra ID P2 or Governance, Graph refuses this read with `AadPremiumLicenseRequired`; that is read as "no eligible roles", because Microsoft removes eligible role assignments when the license lapses ([Microsoft Entra licensing](https://learn.microsoft.com/entra/fundamentals/licensing#microsoft-entra-privileged-identity-management)), and the console says so | `/roleManagement/directory/roleEligibilityScheduleInstances` |
 | ✅ **Standing owner of a group holding an active or PIM-eligible role** — conservative exclusion, recorded as `RoleHoldingGroupOwner` | `/groups/{id}/owners`, read only for those groups; covered by `GroupMember.Read.All`, already requested |
 | ✅ **PIM for Groups**: a user eligible to become a member *or owner* of any group found holding a role (eligible owners are held back on the conservative reading) | `/identityGovernance/privilegedAccess/group/eligibilityScheduleInstances`, read per role-holding group; needs `PrivilegedEligibilitySchedule.Read.AzureADGroup` and, for role-assignable groups, a Global Reader or Privileged Role Administrator sign-in |
 

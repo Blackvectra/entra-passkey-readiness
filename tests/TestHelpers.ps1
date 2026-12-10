@@ -80,6 +80,25 @@ function New-GraphError {
     return $exception
 }
 
+function New-PimUnlicensedErrorRecord {
+    <#
+    .SYNOPSIS
+        The ErrorRecord Invoke-MgGraphRequest produces when a tenant without Entra ID P2 reads PIM.
+    .DESCRIPTION
+        Shaped on a live response (2026-12): the exception carries only "BadRequest"; the
+        error code is in ErrorDetails.Message, after the request line and headers the Graph
+        SDK prints there. A test that put the code in the exception message would pass
+        against code that never reads ErrorDetails, which is where the real code is.
+    #>
+    param([int]$Status = 400)
+
+    $record = New-ErrorRecord -Status $Status -Message 'Response status code does not indicate success: BadRequest (Bad Request).'
+    $body = "GET https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances`nHTTP/2.0 400 Bad Request`nContent-Type: application/json`n`n" +
+        '{"error":{"code":"AadPremiumLicenseRequired","message":"The tenant needs to have Microsoft Entra ID P2 or Microsoft Entra ID Governance license."}}'
+    $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new($body)
+    return $record
+}
+
 function New-ErrorRecord {
     <#
     .SYNOPSIS

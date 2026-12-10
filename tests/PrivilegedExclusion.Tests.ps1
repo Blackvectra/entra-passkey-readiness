@@ -19,6 +19,7 @@ BeforeAll {
             'Get-PropertyValue'
             'Get-PrivilegedUserSet'
             'Get-PrivilegeReadHint'
+            'Test-PimNotLicensed'
             'Test-AssignmentWindowActive'
             'Get-NoPasskeyCandidate'
         ))
@@ -688,6 +689,54 @@ Describe 'Incomplete discovery is never silently nonprivileged' {
 
         $result.Complete | Should -BeTrue
         $result.Count | Should -Be 1
+    }
+
+    It 'treats a tenant without a PIM license as having no eligible roles, not as a gap' {
+        # Observed on a live tenant without Entra ID P2: the endpoint answers 400 with code
+        # AadPremiumLicenseRequired instead of an empty list. Microsoft removes eligible
+        # Entra role assignments when the license lapses (Learn: Microsoft Entra licensing,
+        # "When a license expires for PIM"), so there is nobody eligible to miss.
+        $script:Assignments = @([PSCustomObject]@{ principalId = 'u-direct'; roleDefinitionId = 'role-a' })
+        $script:FailEligibility = New-PimUnlicensedErrorRecord
+        $result = Get-PrivilegedUserSet -EnabledUserIndex $script:Users -Now $script:Now
+
+        $result.Complete | Should -BeTrue
+        $result.PimLicensed | Should -BeFalse
+        $result.UserIds.Contains('u-direct') | Should -BeTrue
+        $result.CoverageNote | Should -Match 'not licensed for PIM'
+    }
+
+    It 'still reports a gap for any other 400 from the eligibility read' {
+        $script:FailEligibility = New-GraphError -Status 400 -Message 'Response status code does not indicate success: BadRequest (Bad Request).'
+        $result = Get-PrivilegedUserSet -EnabledUserIndex $script:Users -Now $script:Now
+
+        $result.Complete | Should -BeFalse
+        ($result.Gaps -join ' ') | Should -Match 'PIM role eligibility could not be read'
+    }
+
+    It 'does not accept the license code on a status other than 400' {
+        $record = New-PimUnlicensedErrorRecord -Status 403
+        $script:FailEligibility = $record
+        $result = Get-PrivilegedUserSet -EnabledUserIndex $script:Users -Now $script:Now
+        $result.Complete | Should -BeFalse
+    }
+
+    It 'keeps a license refusal on PIM for Groups as a gap' {
+        # Learn states the removal for eligible Entra role assignments only, so the same
+        # answer is not assumed for group eligibility on a group that holds a role.
+        $script:Assignments = @([PSCustomObject]@{ principalId = 'g-helpdesk'; roleDefinitionId = 'role-a' })
+        $script:GroupMembers['g-helpdesk'] = @('u-group')
+        $script:FailGroupEligibility['g-helpdesk'] = New-PimUnlicensedErrorRecord
+        $result = Get-PrivilegedUserSet -EnabledUserIndex $script:Users -Now $script:Now
+
+        $result.Complete | Should -BeFalse
+        ($result.Gaps -join ' ') | Should -Match 'PIM for Groups eligibility'
+    }
+
+    It 'reports PIM as licensed when the eligibility read answers' {
+        $result = Get-PrivilegedUserSet -EnabledUserIndex $script:Users -Now $script:Now
+        $result.PimLicensed | Should -BeTrue
+        $result.CoverageNote | Should -Not -Match 'not licensed for PIM'
     }
 
     It 'states its coverage on every run, complete or not' {
