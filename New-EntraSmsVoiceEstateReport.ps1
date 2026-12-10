@@ -452,15 +452,19 @@ function New-EstateReportHtml {
 
     $autoEnableDate = [datetime]'2026-09-01'
     $retirementDate = [datetime]'2027-02-01'
-    $daysToAutoEnable = [math]::Max(0, [int]($autoEnableDate - $GeneratedAt).TotalDays)
-    $daysToRetirement = [math]::Max(0, [int]($retirementDate - $GeneratedAt).TotalDays)
+    # Whole calendar days, as the per-tenant report counts them: casting the fractional
+    # TotalDays to [int] rounded it, so an afternoon page read a day fewer than the tenant
+    # reports it ranks.
+    $daysToAutoEnable = [math]::Max(0, ($autoEnableDate - $GeneratedAt.Date).Days)
+    $daysToRetirement = [math]::Max(0, ($retirementDate - $GeneratedAt.Date).Days)
+    $dayWord = { param([int]$Count) if ($Count -eq 1) { '1 day' } else { "$Count days" } }
 
     # Same reason as the per-tenant report: a clamped countdown sits at '0 days' forever
     # once the date has passed, beside a sentence still in the future tense.
     $autoEnablePassed = $GeneratedAt -ge $autoEnableDate
     $retirementPassed = $GeneratedAt -ge $retirementDate
-    $autoEnableCount = if ($autoEnablePassed) { 'In effect' } else { "$daysToAutoEnable days" }
-    $retirementCount = if ($retirementPassed) { 'Passed' } else { "$daysToRetirement days" }
+    $autoEnableCount = if ($autoEnablePassed) { 'In effect' } else { & $dayWord $daysToAutoEnable }
+    $retirementCount = if ($retirementPassed) { 'Passed' } else { & $dayWord $daysToRetirement }
     $autoEnableText = if ($autoEnablePassed) {
         'users in SMS or voice scope have been auto-enabled for passkeys and are nudged to register at MFA sign-in.'
     } else {

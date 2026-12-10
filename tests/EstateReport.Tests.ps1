@@ -197,3 +197,22 @@ Describe 'New-EstateReportHtml' {
         $script:Html | Should -Match 'penetration test report'
     }
 }
+
+Describe 'The estate countdown counts whole calendar days' {
+    # The estate page rounded a fractional day count, so a page generated on the afternoon
+    # of 10 December 2026 read 52 days beside tenant reports that read 53.
+
+    It 'shows 53 days on 10 December 2026 at <_>:30 local time' -ForEach @(0, 6, 11, 13, 18, 23) {
+        $at = [datetime]::new(2026, 12, 10, $_, 30, 0, [System.DateTimeKind]::Local)
+        $html = New-EstateReportHtml -Rollup (Get-EstateRollup -Rows @()) -Heading 'Managed estate' `
+            -GeneratedAt $at -SourceName 'SweepSummary_20261210_000000.csv'
+        $html | Should -Match '<div class="d">53 days</div><div class="t"><strong>1 February 2027</strong>'
+    }
+
+    It 'shows 1 day on the evening before retirement, not 0' {
+        $at = [datetime]::new(2027, 1, 31, 20, 0, 0, [System.DateTimeKind]::Local)
+        $html = New-EstateReportHtml -Rollup (Get-EstateRollup -Rows @()) -Heading 'Managed estate' `
+            -GeneratedAt $at -SourceName 'SweepSummary_20270131_200000.csv'
+        $html | Should -Match '<div class="d">1 day</div><div class="t"><strong>1 February 2027</strong>'
+    }
+}

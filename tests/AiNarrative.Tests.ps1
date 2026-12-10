@@ -234,11 +234,30 @@ Describe 'New-NarrativePayload' {
         $script:Payload.Assessment.OldestReportRowUtc | Should -Be '2026-12-07'
     }
 
-    It 'states the two dates and the days left from an injected clock' {
+    It 'states the two dates, today from the injected clock, and the days left from the count date' {
         $script:Payload.Dates.PasskeyAutoEnablement | Should -Be '2026-09-01'
         $script:Payload.Dates.SmsVoiceRetirement | Should -Be '2027-02-01'
         $script:Payload.Dates.Today | Should -Be '2026-12-10'
-        $script:Payload.Dates.DaysUntilRetirement | Should -Be 53
+        $script:Payload.Dates.DaysUntilRetirement |
+            Should -Be ([datetime]'2027-02-01' - [datetime]$script:Payload.Dates.CountedFrom).Days
+    }
+
+    It 'counts from the assessment date, not the day the narrative is drafted' {
+        # A Local-kind time keeps the expected date the same in every time zone.
+        $summary = New-FixtureSummary
+        $summary.AssessmentTimeUtc = [datetime]::new(2026, 12, 10, 15, 30, 0, [System.DateTimeKind]::Local)
+        $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2026, 12, 17, 9, 0, 0))
+        $payload.Dates.Today | Should -Be '2026-12-17'
+        $payload.Dates.CountedFrom | Should -Be '2026-12-10'
+        $payload.Dates.DaysUntilRetirement | Should -Be 53
+    }
+
+    It 'counts from -Now when the summary carries no assessment time' {
+        $summary = New-FixtureSummary
+        $summary.PSObject.Properties.Remove('AssessmentTimeUtc')
+        $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2026, 12, 10, 18, 0, 0))
+        $payload.Dates.CountedFrom | Should -Be '2026-12-10'
+        $payload.Dates.DaysUntilRetirement | Should -Be 53
     }
 }
 
@@ -553,20 +572,39 @@ Describe 'The script end to end, with the API mocked' {
         $request.messages[0].content | Should -Match '"BlockedAtRetirement": 27'
     }
 
-    It 'counts from the local calendar date when -Now is not given' {
-        # The default was the UTC clock, so an evening run west of UTC dated the payload
-        # tomorrow and counted a day fewer than the HTML report drafted from the same summary.
-        $env:EP_ANTHROPIC_API_KEY = $null
-        Mock Invoke-RestMethod { throw 'no request expected' }
-        $before = (Get-Date).Date
-        $shown = New-FixtureSummary | & $script:NarrativePath -ShowPayload 6>$null
-        $after = (Get-Date).Date
-        $request = ($shown -join "`n") | ConvertFrom-Json
-        $sent = [regex]::Match($request.messages[0].content, '"Today": "(\d{4}-\d{2}-\d{2})"').Groups[1].Value
-        # Either side of a local midnight crossed during the call is correct.
-        $sent | Should -BeIn @($before.ToString('yyyy-MM-dd'), $after.ToString('yyyy-MM-dd'))
-        $days = [regex]::Match($request.messages[0].content, '"DaysUntilRetirement": (-?\d+)').Groups[1].Value
-        [int]$days | Should -Be ([datetime]'2027-02-01' - [datetime]$sent).Days
+    It 'dates Today from the local clock when -Now is not given, either side of UTC' -Skip:$IsWindows {
+        # The default was the UTC clock, so an evening run west of UTC was dated tomorrow.
+        # CI runners keep UTC, where local and UTC agree and the old default would pass, so
+        # each zone runs in its own pwsh (TZ is read at process start). Between UTC+14 and
+        # UTC-12 the local date is off the UTC date at every hour, so one of them always
+        # tells the two defaults apart. TZ does not set the zone on Windows; Ubuntu CI runs it.
+        $summaryPath = Join-Path $TestDrive 'summary.json'
+        New-FixtureSummary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath
+        $probe = Join-Path $TestDrive 'probe.ps1'
+        Set-Content -LiteralPath $probe -Value @'
+param([string]$Narrative, [string]$Summary)
+$env:EP_ANTHROPIC_API_KEY = $null
+$before = (Get-Date).ToString('yyyy-MM-dd')
+$shown = Get-Content -Raw -LiteralPath $Summary | ConvertFrom-Json | & $Narrative -ShowPayload 6>$null
+$after = (Get-Date).ToString('yyyy-MM-dd')
+$content = (($shown -join "`n") | ConvertFrom-Json).messages[0].content
+$today = [regex]::Match($content, '"Today": "(\d{4}-\d{2}-\d{2})"').Groups[1].Value
+[pscustomobject]@{ Today = $today; Local = @($before, $after); Utc = [datetime]::UtcNow.ToString('yyyy-MM-dd') } |
+    ConvertTo-Json -Compress
+'@
+        $previousTz = $env:TZ
+        $offUtc = 0
+        try {
+            foreach ($zone in 'Pacific/Kiritimati', 'Etc/GMT+12') {
+                $env:TZ = $zone
+                $result = pwsh -NoProfile -NonInteractive -File $probe -Narrative $script:NarrativePath -Summary $summaryPath |
+                    ConvertFrom-Json
+                $result.Today | Should -BeIn $result.Local -Because "Today in $zone is the local date"
+                if ($result.Today -ne $result.Utc) { $offUtc++ }
+            }
+        }
+        finally { $env:TZ = $previousTz }
+        $offUtc | Should -BeGreaterThan 0 -Because 'one zone must put the local date off UTC, or this proves nothing'
     }
 
     It 'stops before any request when no key is set, and names where to put one' {

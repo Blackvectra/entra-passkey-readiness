@@ -33,7 +33,9 @@
     Print the exact request body that would be sent, and send nothing. No key is needed.
 
 .PARAMETER Now
-    The date the narrative is written as of. Defaults to today; tests and samples pin it.
+    The date the narrative is written as of, read as a local calendar date. Defaults to the
+    local date now; tests and samples pin it. Days to retirement are counted from the
+    assessment's own date, not from this one, so they match the HTML report.
 
 .PARAMETER SkipAclHardening
     Skip restricting output file permissions. Use only where the filesystem rejects it.
@@ -509,12 +511,21 @@ begin {
         $passkeyAutoEnablement = [datetime]'2026-09-01'
         $smsVoiceRetirement = [datetime]'2027-02-01'
         $today = $Now.Date
+        # Days are counted from the assessment's local date, exactly as the HTML report counts
+        # them, so a narrative drafted a day or a week after the run states the same figure as
+        # the report it is sent beside. The clock stands in only for a summary with no time.
+        $countedFrom = $today
+        $assessedAt = Get-PropertyValue $Summary 'AssessmentTimeUtc'
+        if ($assessedAt) {
+            try { $countedFrom = ([datetime]$assessedAt).ToLocalTime().Date } catch { $countedFrom = $today }
+        }
         [ordered]@{
             Dates      = [ordered]@{
                 Today                 = $today.ToString('yyyy-MM-dd')
                 PasskeyAutoEnablement = $passkeyAutoEnablement.ToString('yyyy-MM-dd')
                 SmsVoiceRetirement    = $smsVoiceRetirement.ToString('yyyy-MM-dd')
-                DaysUntilRetirement   = ($smsVoiceRetirement - $today).Days
+                CountedFrom           = $countedFrom.ToString('yyyy-MM-dd')
+                DaysUntilRetirement   = ($smsVoiceRetirement - $countedFrom).Days
             }
             Assessment = $assessment
             DataChecks = @(Get-NarrativeDataCheck -Assessment $assessment)
@@ -586,7 +597,8 @@ Rules, all mandatory:
 - Registered is not used: nothing here shows anyone signing in with a passkey. Never say they do.
 - Never call the tenant ready, compliant, done, safe or secure, and give no percentage of
   readiness. Describe what the numbers show and what to do next.
-- Use no date but those in the Dates object.
+- Use no date but those in the Dates object. DaysUntilRetirement counts from CountedFrom,
+  the day of the assessment, not from Today; say "as of" that date if you use it.
 - Each action names, in population, the one field whose people it acts on.
 - 2 to 6 actions, most urgent first. Headline one sentence. Summary at most 120 words.
 '@
