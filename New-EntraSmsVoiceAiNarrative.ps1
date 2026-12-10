@@ -452,13 +452,19 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
 - UsersWithPasskey / UsersWithoutPasskey: registered passkeys over every enabled user.
   UsersMissingFromReport have unknown state and are in neither.
 - Critical/High/Moderate/Low: risk bands over MigrationCandidates, not over every user.
-- NoPasskeyNonprivileged / CampaignCandidates: people on the lists ready for a passkey campaign.
+- NoPasskeyNonprivileged / CampaignCandidates: people on the lists for a passkey campaign.
   Privileged accounts are held out of those lists and handled one by one.
 - UsersDefaultingToPhonePrompt: not locked out, but still prompted for the phone by default.
+- CaRegistrationBlockingEnabled: enabled Conditional Access policies that block the page where
+  users register a passkey, under some or all conditions. Microsoft applies them before the
+  registration nudge, so above zero means the campaign may not reach everyone.
+- CaPhoneNotPasskeyStrengthEnabled: enabled Conditional Access policies that require a sign-in
+  strength a phone meets and a passkey does not. Registering a passkey does not satisfy them.
 
 Rules, all mandatory:
 - null means "not assessed". Never treat it as zero, and say it was not assessed if it matters.
-- Every number you use must appear in the data, and you name its population with it.
+- Every number you use must appear in the data, and you say in plain words whom it counts.
+  Never print a field name in the text; the page shows each action's field and figure itself.
 - Registered is not used: nothing here shows anyone signing in with a passkey. Never say they do.
 - Never call the tenant ready, compliant, done, safe or secure, and give no percentage of
   readiness. Describe what the numbers show and what to do next.
