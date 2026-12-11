@@ -19,3 +19,23 @@ _Avoid_: Profile (on its own), config, customer profile, connection
 **Sweep**:
 One run that assesses several Tenants in turn and writes a single summary across them.
 _Avoid_: Batch, bulk run
+
+**Assessment**:
+One read-only run against one **Tenant**, recorded as a per-user export and a summary at the time it ran. A **Sweep** produces one Assessment per Tenant.
+_Avoid_: Scan, audit, report (when you mean the run)
+
+**Baseline**:
+The earlier of two **Assessments** of the same **Tenant**, against which a later Assessment is compared.
+_Avoid_: Before, previous run, snapshot
+
+**Movement**:
+How one user's risk band changed between a **Baseline** and a later **Assessment**: regressed, new, improved, resolved, unchanged, or filtered out of the comparison.
+_Avoid_: Diff, delta, change (on its own)
+
+**Assessment Narrative**:
+A client-facing summary of one **Assessment**, drafted from its summary counts and never from per-user rows.
+_Avoid_: Narrative (on its own), AI summary, report
+
+**Progress Narrative**:
+A client-facing summary of the **Movement** between a **Baseline** and a later **Assessment**, drafted from counts only.
+_Avoid_: Comparison narrative, change report, narrative (on its own)
