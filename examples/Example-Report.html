@@ -218,7 +218,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 </div>
 </div>
 <div class="note">By date: <strong>5</strong> on 1 February 2027, and <strong>1</strong> on 1 July 2027, the later date for active Global Administrators. The per-user RetirementDate column says which date applies to whom.</div>
-<div class="note"><strong>1</strong> is an external user whose only MFA method here is a phone. Microsoft gives them until 2027-07-01, but they cannot register a passkey in this tenant yet (Microsoft plans B2B passkey support for Q1 2027). Before then, have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. They are not in the number above; the ExternalUser column marks them.</div>
+<div class="note"><strong>1</strong> is an external user whose only MFA method here is a phone. Microsoft gives them until 2027-07-01, but they cannot register a passkey in this tenant yet. Before then, have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. They are not in the number above; the ExternalUser column marks them.</div>
 
 <h2>Exposure</h2>
 <div class="bar"><div class="seg s-crit" style="width:16.67%" title="Critical: 2"></div><div class="seg s-high" style="width:41.67%" title="High: 5"></div><div class="seg s-mod" style="width:16.67%" title="Moderate: 2"></div><div class="seg s-low" style="width:25%" title="Low: 3"></div></div>
@@ -311,7 +311,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <td class="mono">mobilePhone</td>
 <td class="no">No</td>
 <td class="reason">Guest is in scope via SMS/voice policy, has a phone method registered, and lacks a reported passwordless method; validate B2B passkey readiness. External user: a passkey cannot be registered for them in this tenant yet.
-<div class="next"><span class="next-l">Next step</span>External user: a passkey cannot be registered in this tenant yet (Microsoft plans B2B passkey support for Q1 2027). Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.</div></td>
+<div class="next"><span class="next-l">Next step</span>External user: a passkey cannot be registered for external users in this tenant yet; Microsoft plans to add support, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.</div></td>
 </tr>
 <tr>
 <td class="name">Marcus Whitfield<div class="upn">marcus.whitfield@fabrikam-example.com</div></td>

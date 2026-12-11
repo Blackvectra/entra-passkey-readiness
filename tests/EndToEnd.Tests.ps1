@@ -927,7 +927,7 @@ Describe 'A default run against a stubbed tenant' {
         $ingrid.ExternalUser | Should -Be 'True'
         $ingrid.BlockedAtRetirement | Should -Be 'True'
         $ingrid.RetirementDate | Should -BeExactly '2027-07-01'
-        $ingrid.NextStep | Should -Match '^External user: a passkey cannot be registered in this tenant yet'
+        $ingrid.NextStep | Should -Match '^External user: a passkey cannot be registered for external users in this tenant yet'
         $ingrid.Reason | Should -Match 'External user: a passkey cannot be registered for them in this tenant yet'
         ($rows | Where-Object UserPrincipalName -eq 'marcus@fabrikam-example.com').ExternalUser | Should -Be 'False'
 

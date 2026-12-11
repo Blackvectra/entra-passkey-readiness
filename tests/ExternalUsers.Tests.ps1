@@ -5,7 +5,7 @@
 #
 # Passkey (FIDO2) registration "isn't supported for external users in the resource tenant"
 # (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues),
-# and Microsoft plans passkey support for B2B users for Q1 2027
+# and Microsoft plans to add passkey support for B2B users (Q1 2027 as of December 2026)
 # (https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq).
 # The stopped headline's instruction is "register a passkey", so an external user counted in
 # it is a person the campaign cannot clear. They are counted beside it as ExternalPhoneOnly,
@@ -131,6 +131,25 @@ Describe 'Sentences about the external group' {
             $after.$name | Should -Match 'has passed'
             $after.$name | Should -Not -Match 'Before 2027-07-01|gives them until'
         }
+    }
+
+    It 'cites no planned quarter, and points at the known-issues page instead, <When>' -ForEach @(
+        @{ When = 'before 1 July'; At = [datetime]::new(2026, 12, 11, 9, 0, 0, [System.DateTimeKind]::Local) }
+        @{ When = 'after 1 July'; At = [datetime]::new(2027, 8, 1, 9, 0, 0, [System.DateTimeKind]::Local) }
+    ) {
+        # A ticket stays open for weeks and a CSV is reread months later. "Planned for Q1
+        # 2027" in either reads as stale the day that quarter ends, and as wrong the day
+        # Microsoft ships early or late. The known-issues page is the one that changes.
+        $wording = Get-RetirementWording -Now $At
+        foreach ($name in @($wording.PSObject.Properties.Name)) {
+            [string]$wording.$name | Should -Not -Match '\bQ[1-4]\b|quarter' -Because "$name is printed on reports and tickets"
+        }
+        $wording.ExternalNextStep | Should -Match ([regex]::Escape('how-to-authentication-passkeys-fido2#known-issues'))
+    }
+
+    It 'cites no planned quarter in the external ticket body' {
+        $script:AssessmentText | Should -Not -Match 'plans passkey support for external users for Q'
+        $script:AssessmentText | Should -Match 'known-issues page no longer lists external users'
     }
 
     It 'no longer puts external users in the later stopped count' {

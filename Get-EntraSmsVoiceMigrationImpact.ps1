@@ -2083,8 +2083,10 @@ function Get-RetirementWording {
     # External users are a separate group from the stopped count, not a part of it.
     # Microsoft does not support passkey registration for external users in the resource
     # tenant (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues)
-    # and plans it for Q1 2027 (the FAQ above), so "stopped until they register a passkey"
-    # describes something they cannot do here today. Learn does not say what the blocking
+    # and plans to add it (the FAQ above), so "stopped until they register a passkey"
+    # describes something they cannot do here today. The sentences name no planned date:
+    # tickets stay open and CSVs are reread long after a run, and a forecast quarter reads
+    # as stale the day it ends. They point at the known-issues page, which is what changes. Learn does not say what the blocking
     # prompt does for a user who cannot register one, and nothing below claims to. What
     # does work today: another surviving method registered in this tenant, or, for a guest
     # from a Microsoft Entra organization, trusting MFA from their home tenant in
@@ -2098,7 +2100,7 @@ function Get-RetirementWording {
             LaterTimelineLine = '2027-07-01  Later date for active Global Administrators and external users - in effect.'
             LaterTile         = 'The later date for active Global Administrators and external users has passed too. A Global Administrator who was only PIM-eligible, and an internal guest, were on 1 February. External users could not register a passkey in this tenant when assessed.'
             ExternalLine      = 'are external users whose only MFA method here is a phone, and their date of 2027-07-01 has passed. They could not register a passkey in this tenant when assessed, and Microsoft does not document what its prompt does for them. Have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings.'
-            ExternalNextStep  = 'External user: a passkey could not be registered in this tenant when assessed (Microsoft planned B2B passkey support for Q1 2027), and their date of 2027-07-01 has passed. Have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
+            ExternalNextStep  = 'External user: a passkey could not be registered for external users in this tenant when assessed (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues), and their date of 2027-07-01 has passed. Have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
             ExternalSummary   = 'are external users whose only MFA method here is a phone. Their date, 1 July 2027, has passed. They are counted apart from the users above because they could not register a passkey in this tenant when assessed; they need another surviving method here, or MFA trusted from their home organization.'
         }
     }
@@ -2108,8 +2110,8 @@ function Get-RetirementWording {
             LaterBlockedLine  = 'are active Global Administrators, so Microsoft gives them until 2027-07-01: from then they are stopped at sign-in until they register a passkey.'
             LaterTimelineLine = '2027-07-01  Later date for active Global Administrators and external users.'
             LaterTile         = 'Active Global Administrators and external users keep Microsoft-provided SMS and voice until this date. A Global Administrator who is only PIM-eligible, and an internal guest, stay on 1 February. External users cannot register a passkey in this tenant yet, so they need another method before it.'
-            ExternalLine      = 'are external users whose only MFA method here is a phone. Microsoft gives them until 2027-07-01, but they cannot register a passkey in this tenant yet (Microsoft plans B2B passkey support for Q1 2027). Before then, have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings.'
-            ExternalNextStep  = 'External user: a passkey cannot be registered in this tenant yet (Microsoft plans B2B passkey support for Q1 2027). Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
+            ExternalLine      = 'are external users whose only MFA method here is a phone. Microsoft gives them until 2027-07-01, but they cannot register a passkey in this tenant yet. Before then, have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings.'
+            ExternalNextStep  = 'External user: a passkey cannot be registered for external users in this tenant yet; Microsoft plans to add support, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
             ExternalSummary   = 'are external users whose only MFA method here is a phone. Their date is 1 July 2027. They are counted apart from the users above because they cannot register a passkey in this tenant yet; before that date they need another surviving method here, or MFA trusted from their home organization.'
         }
     }
@@ -3624,8 +3626,9 @@ Actions
    or, if their organization uses Microsoft Entra, trust MFA from their home tenant in
    cross-tenant access settings for that organization.
 3. Confirm the replacement works with a real sign-in before removing the phone.
-4. Microsoft plans passkey support for external users for Q1 2027. Until then, do not ask
-   them to register a passkey in this tenant.
+4. Do not ask them to register a passkey in this tenant until Microsoft's passkey
+   known-issues page no longer lists external users:
+   https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues
 "@
             # Their own date, never the 2026-09-01 nudge: the nudge asks for a passkey, which
             # they cannot register here, so it is not a milestone for them.

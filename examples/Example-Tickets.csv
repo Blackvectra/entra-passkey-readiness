@@ -71,7 +71,7 @@ Why this ticket exists
 Guest is in scope via SMS/voice policy, has a phone method registered, and lacks a reported passwordless method; validate B2B passkey readiness. External user: a passkey cannot be registered for them in this tenant yet.
 
 Next step
-External user: a passkey cannot be registered in this tenant yet (Microsoft plans B2B passkey support for Q1 2027). Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.
+External user: a passkey cannot be registered for external users in this tenant yet; Microsoft plans to add support, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.
 
 Actions
 1. Contact the user, or their organization's administrator, about a replacement method.
@@ -79,8 +79,9 @@ Actions
    or, if their organization uses Microsoft Entra, trust MFA from their home tenant in
    cross-tenant access settings for that organization.
 3. Confirm the replacement works with a real sign-in before removing the phone.
-4. Microsoft plans passkey support for external users for Q1 2027. Until then, do not ask
-   them to register a passkey in this tenant."
+4. Do not ask them to register a passkey in this tenant until Microsoft's passkey
+   known-issues page no longer lists external users:
+   https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues"
 "P2 - High","Passkey migration: Marcus Whitfield","Fabrikam Manufacturing","Marcus Whitfield","marcus.whitfield@fabrikam-example.com","11111111-aaaa-4bbb-8ccc-000000000004","High","Identity / MFA migration","2026-09-01","New","Entra SMS/Voice migration assessment","USER AT RISK OF BEING STOPPED AT SIGN-IN
 
 User: Marcus Whitfield <marcus.whitfield@fabrikam-example.com>
