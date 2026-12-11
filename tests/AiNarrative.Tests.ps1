@@ -51,7 +51,7 @@ BeforeAll {
             SmsPolicyExclude                 = 'group: Break Glass Accounts'
             VoicePolicyInclude               = ''
             VoicePolicyExclude               = ''
-            InSmsPolicyScope                 = 180
+            InSmsPolicyScope                 = 150
             InVoicePolicyScope               = 0
             UnresolvedPolicyTargets          = 'group 7f1c... (Contoso Board)'
             SmsSignInEnabledFor              = 'group: All Staff (Sydney)'
@@ -77,6 +77,8 @@ BeforeAll {
             UsersWithoutPasskey              = 150
             BlockedAtRetirement              = 27
             BlockedAdminsAtRetirement        = 2
+            BlockedFromJul1                  = 3
+            ExternalPhoneOnly                = 2
             PasskeyPolicyState               = 'enabled'
             AuthenticatorPolicyState         = 'enabled'
             UsersInPasskeyScope              = 198
@@ -98,6 +100,8 @@ BeforeAll {
             NoPasskeyNonprivileged           = 145
             CampaignPrivilegedOmitted        = 1
             NoPasskeyPrivilegedOmitted       = 3
+            NoPasskeyExternalOmitted         = 2
+            CampaignExternalOmitted          = 2
             CampaignGroupImportCount         = 130
             CampaignGroupUnlicensedOmitted   = 10
             CampaignGroupLicenseUnknownOmitted = 5
@@ -258,6 +262,25 @@ Describe 'New-NarrativePayload' {
         $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2026, 12, 10, 18, 0, 0))
         $payload.Dates.CountedFrom | Should -Be '2026-12-10'
         $payload.Dates.DaysUntilRetirement | Should -Be 53
+        $payload.Dates.RetirementPassed | Should -BeFalse
+    }
+
+    It 'says the retirement has passed, and counts no negative days, for a run after it' {
+        # A negative count invited "-14 days until retirement" in a client summary.
+        $summary = New-FixtureSummary
+        $summary.AssessmentTimeUtc = [datetime]::new(2027, 2, 15, 10, 0, 0, [System.DateTimeKind]::Local)
+        $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2027, 2, 16, 9, 0, 0))
+        $payload.Dates.CountedFrom | Should -Be '2027-02-15'
+        $payload.Dates.DaysUntilRetirement | Should -Be 0
+        $payload.Dates.RetirementPassed | Should -BeTrue
+    }
+
+    It 'counts the retirement day itself as passed' {
+        $summary = New-FixtureSummary
+        $summary.AssessmentTimeUtc = [datetime]::new(2027, 2, 1, 8, 0, 0, [System.DateTimeKind]::Local)
+        $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2027, 2, 1, 9, 0, 0))
+        $payload.Dates.DaysUntilRetirement | Should -Be 0
+        $payload.Dates.RetirementPassed | Should -BeTrue
     }
 }
 
@@ -304,6 +327,20 @@ Describe 'New-NarrativeRequestBody' {
         $script:Body.system | Should -Match 'Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero'
     }
 
+    It 'tells the model to write in the past tense once the retirement has passed' {
+        # Without it, a run in March drafted "users will be stopped on 1 February".
+        $script:Body.system | Should -Match 'When RetirementPassed is true'
+        $script:Body.system | Should -Match 'past tense'
+    }
+
+    It 'forbids calling the stopped users locked out, which Microsoft says they are not' {
+        # Microsoft's retirement FAQ answers "Are customers going to get locked out?" with
+        # "No": the user meets a registration prompt they cannot skip. A client summary that
+        # says "locked out" contradicts the page a client may already have read.
+        $script:Body.system | Should -Match 'never locked out'
+        $script:Body.system | Should -Not -Match 'not locked out'
+    }
+
     It 'forbids inventing a cause for a check that did not complete' {
         $script:Body.system | Should -Match 'never give a cause'
     }
@@ -326,6 +363,17 @@ Describe 'New-NarrativeRequestBody' {
         $schema.properties.data_checks.type | Should -Be 'array'
         $script:Body.system | Should -Match 'DataChecks'
         $script:Body.system | Should -Match 'technician'
+    }
+
+    It 'defines the external group apart from the stopped headline, with advice that is not a passkey' {
+        # External users cannot register a passkey in the resource tenant yet, so a draft that
+        # folds them into BlockedAtRetirement, or tells the client to give them a passkey,
+        # sends the client after a fix that does not exist.
+        $script:Body.system | Should -Match 'ExternalPhoneOnly'
+        $script:Body.system | Should -Match 'NOT in BlockedAtRetirement'
+        $script:Body.system | Should -Match 'Never tell the client to have them register a passkey'
+        $script:Body.system | Should -Match 'cross-tenant access settings'
+        $script:Body.system | Should -Not -Match 'Global Administrators or\s+external users'
     }
 
     It 'sends the data check results in the user turn' {
@@ -366,6 +414,28 @@ Describe 'Get-NarrativeDataCheck' {
         $check.Detail | Should -Match '7' -Because 'the technician needs the figures that disagree'
     }
 
+    It 'counts the external users held back as part of the no-passkey list' {
+        # 145 kept + 3 privileged + 3 external = 151, more than the 150 without a passkey.
+        # Without the external count in the sum this reads as 148 and passes.
+        $script:AllowedFields | Should -Contain 'NoPasskeyExternalOmitted'
+        $check = Get-CheckFor @{ NoPasskeyExternalOmitted = 3 } 'NoPasskeyList'
+        $check.Result | Should -Be 'failed'
+        $check.Detail | Should -Match 'NoPasskeyExternalOmitted 3'
+    }
+
+    It 'counts the external users held back as part of the SMS/voice subset' {
+        # 90 kept + 1 privileged + 60 external = 151 against 145 + 3 + 2 = 150 on the list.
+        $script:AllowedFields | Should -Contain 'CampaignExternalOmitted'
+        (Get-CheckFor @{ CampaignExternalOmitted = 60 } 'SmsVoiceSubset').Result | Should -Be 'failed'
+    }
+
+    It 'still checks both lists for a summary that predates the external counts' {
+        # Before the hold-back, external users were on the lists, so a missing count is none
+        # held back -- not a figure the check cannot read.
+        (Get-CheckFor @{ NoPasskeyExternalOmitted = $null; CampaignExternalOmitted = $null } 'NoPasskeyList').Result | Should -Be 'passed'
+        (Get-CheckFor @{ NoPasskeyExternalOmitted = $null; CampaignExternalOmitted = $null } 'SmsVoiceSubset').Result | Should -Be 'passed'
+    }
+
     It 'fails the group import when its three parts do not sum to the no-passkey list' {
         (Get-CheckFor @{ CampaignGroupImportCount = 131 } 'GroupImport').Result | Should -Be 'failed'
     }
@@ -376,6 +446,42 @@ Describe 'Get-NarrativeDataCheck' {
 
     It 'fails when the risk bands hold more people than the candidates' {
         (Get-CheckFor @{ Critical = 100 } 'RiskBands').Result | Should -Be 'failed'
+    }
+
+    It 'fails when more people are on the later date than are blocked at all' {
+        (Get-CheckFor @{ BlockedFromJul1 = 28 } 'BlockedLater').Result | Should -Be 'failed'
+    }
+
+    It 'carries the later-date count, and reports it as not checked when the assessment could not tell' {
+        $script:AllowedFields | Should -Contain 'BlockedFromJul1'
+        (Get-CheckFor @{ BlockedFromJul1 = $null } 'BlockedLater').Result | Should -Be 'not checked'
+    }
+
+    It 'fails when a policy scope holds more people than the candidates and pattern exclusions explain' {
+        # Every in-scope user is a candidate unless excluded by pattern. A live narrative run
+        # caught 180 in SMS scope against 150 candidates and 3 exclusions in the model's own
+        # notes; this check is what should have caught it first.
+        $check = Get-CheckFor @{ InSmsPolicyScope = 180; MigrationCandidates = 150; UsersExcludedByPattern = 3 } 'PolicyScope'
+        $check.Result | Should -Be 'failed'
+        $check.Detail | Should -Match '180' -Because 'the technician needs the figures that disagree'
+        (Get-CheckFor @{ InVoicePolicyScope = 154; MigrationCandidates = 150; UsersExcludedByPattern = 3 } 'PolicyScope').Result |
+            Should -Be 'failed' -Because 'the voice scope obeys the same rule'
+    }
+
+    It 'passes a policy scope larger than the candidates by no more than the pattern exclusions' {
+        (Get-CheckFor @{ InSmsPolicyScope = 153; InVoicePolicyScope = 153; MigrationCandidates = 150; UsersExcludedByPattern = 3 } 'PolicyScope').Result |
+            Should -Be 'passed'
+    }
+
+    It 'carries the external phone-only count and fails when it and the stopped count exceed the candidates' {
+        $script:AllowedFields | Should -Contain 'ExternalPhoneOnly'
+        (Get-CheckFor @{ BlockedAtRetirement = 27; ExternalPhoneOnly = 124 } 'BlockedWithExternal').Result | Should -Be 'failed'
+        (Get-CheckFor @{ BlockedAtRetirement = 27; ExternalPhoneOnly = 123 } 'BlockedWithExternal').Result | Should -Be 'passed'
+    }
+
+    It 'reports the external check as not checked for a summary that predates the field, and keeps the blocked check' {
+        (Get-CheckFor @{ ExternalPhoneOnly = $null } 'BlockedWithExternal').Result | Should -Be 'not checked'
+        (Get-CheckFor @{ ExternalPhoneOnly = $null } 'Blocked').Result | Should -Be 'passed'
     }
 
     It 'fails when more people are blocked than are candidates' {

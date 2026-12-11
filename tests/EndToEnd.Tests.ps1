@@ -42,6 +42,7 @@ $script:LegacyMfaState = @{
     'u-admin'  = 'disabled'; 'u-member' = 'disabled'; 'u-safe' = 'disabled'
     'u-legacy' = 'enforced'; 'u-clear'  = 'enabled';  'u-svc'  = 'disabled'
     'u-fine'   = 'disabled'; 'u-nophone' = 'disabled'; 'u-pimgroup' = 'disabled'; 'u-owner' = 'disabled'
+    'u-b2b' = 'disabled'
 }
 $script:ThrottledOnce = @{}
 
@@ -96,7 +97,8 @@ function Invoke-MgGraphRequest {
             [PSCustomObject]@{ id='u-member'; signInActivity=(& $act $recent); displayName='Marcus Whitfield'; userPrincipalName='marcus@fabrikam-example.com'; userType='Member'; accountEnabled=$true; assignedLicenses=@([PSCustomObject]@{ skuId='00000000-0000-4000-8000-0000000000e5'; disabledPlans=@() }) }
             [PSCustomObject]@{ id='u-safe'; signInActivity=(& $act $recent);   displayName='Nadia Ferreira'; userPrincipalName='nadia@fabrikam-example.com';  userType='Member'; accountEnabled=$true }
             [PSCustomObject]@{ id='u-noreport'; signInActivity=(& $act $recent); displayName='Ghost Account'; userPrincipalName='ghost@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
-            [PSCustomObject]@{ id='u-legacy'; displayName='Rosalind Achebe'; userPrincipalName='rosalind@fabrikam-example.com'; userType='Member'; accountEnabled=$true; signInActivity=(& $act $null) }
+            [PSCustomObject]@{ id='u-legacy'; displayName='Rosalind Achebe'; userPrincipalName='rosalind@fabrikam-example.com'; userType='Member'; accountEnabled=$true; signInActivity=(& $act $null)
+                               identities=@([PSCustomObject]@{ signInType='userPrincipalName'; issuer='fabrikam-example.com'; issuerAssignedId='rosalind@fabrikam-example.com' }) }
             [PSCustomObject]@{ id='u-clear'; signInActivity=(& $act $recent);  displayName='Out Of Scope'; userPrincipalName='clear@fabrikam-example.com';  userType='Member'; accountEnabled=$true }
             [PSCustomObject]@{ id='u-svc';    displayName='Service Account - Scanner'; userPrincipalName='svc-scanner@fabrikam-example.com'; userType='Member'; accountEnabled=$true; signInActivity=(& $act $stale) }
             [PSCustomObject]@{ id='u-fine'; signInActivity=(& $act $recent);   displayName='Perfectly Fine'; userPrincipalName='fine@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
@@ -106,10 +108,18 @@ function Invoke-MgGraphRequest {
             [PSCustomObject]@{ id='u-nophone'; signInActivity=(& $act $recent); displayName='Tobias Lindqvist'; userPrincipalName='tobias@fabrikam-example.com'; userType='Member'; accountEnabled=$true; assignedLicenses=@() }
             # Holds no role and is in no role group today, but is PIM for Groups eligible to
             # join g-helpdesk, which holds one. One activation from privileged.
-            [PSCustomObject]@{ id='u-pimgroup'; signInActivity=(& $act $recent); displayName='Ingrid Solberg'; userPrincipalName='ingrid@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
+            # Also a B2B member: userType Member, but she signs in with her own organization's
+            # account, so she is external and on 2027-07-01.
+            [PSCustomObject]@{ id='u-pimgroup'; signInActivity=(& $act $recent); displayName='Ingrid Solberg'; userPrincipalName='ingrid@fabrikam-example.com'; userType='Member'; accountEnabled=$true
+                               externalUserState='Accepted'; identities=@([PSCustomObject]@{ signInType='federated'; issuer='ExternalAzureAD'; issuerAssignedId=$null }) }
             # A standing owner of g-helpdesk, which holds a directory role. Holds no role and
             # is in no role group, and is held back anyway: a conservative campaign exclusion.
             [PSCustomObject]@{ id='u-owner'; signInActivity=(& $act $recent); displayName='Sofia Marchetti'; userPrincipalName='sofia@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
+            # A nonprivileged B2B member with a phone and Authenticator, no passkey: everything
+            # the no-passkey and SMS/voice lists select on, and held off both because she is
+            # external. Not phone-only, so she is in no stopped count.
+            [PSCustomObject]@{ id='u-b2b'; signInActivity=(& $act $recent); displayName='Kim Ostrowski'; userPrincipalName='kim@fabrikam-example.com'; userType='Member'; accountEnabled=$true
+                               identities=@([PSCustomObject]@{ signInType='federated'; issuer='ExternalAzureAD'; issuerAssignedId=$null }) }
             [PSCustomObject]@{ id='u-off';    displayName='Disabled Person'; userPrincipalName='off@fabrikam-example.com';   userType='Member'; accountEnabled=$false }
         )}
     }
@@ -130,7 +140,7 @@ function Invoke-MgGraphRequest {
     #       u-legacy PIM-eligible, holds officePhone and no passkey
     #     Deliberately not Global Administrator throughout: the roleDefinitionIds below are
     #     arbitrary, because the tool must treat ANY directory role as privileged.
-    if ($Uri -match '/roleManagement/directory/roleAssignments') {
+    if ($Uri -match '/roleManagement/directory/roleAssignments\?') {
         return [PSCustomObject]@{ value = @(
             [PSCustomObject]@{ principalId='u-admin'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10' }
             [PSCustomObject]@{ principalId='g-helpdesk'; roleDefinitionId='729827e3-9c14-49f7-bb1b-9608f156bbb8' }
@@ -138,6 +148,21 @@ function Invoke-MgGraphRequest {
             # A service principal holding a role. Not a user, not a row in any export, and
             # a 404 on the group expansion below rather than a discovery gap.
             [PSCustomObject]@{ principalId='sp-automation'; roleDefinitionId='729827e3-9c14-49f7-bb1b-9608f156bbb8' }
+        )}
+    }
+    # Active Global Administrator, the read that decides who gets 2027-07-01. u-admin holds
+    # it standing (also in roleAssignments above); g-helpdesk holds it through a PIM
+    # activation running now, so u-svc, its member, is an active Global Administrator that
+    # roleAssignments alone does not show. An activation that ended yesterday is ignored.
+    if ($Uri -match '/roleManagement/directory/roleAssignmentScheduleInstances') {
+        if ($Uri -notmatch "roleDefinitionId eq '62e90394-69f5-4237-9190-012177145e10'") { throw "Stub Graph expected a Global Administrator filter: $Uri" }
+        $nowUtc = (Get-Date).ToUniversalTime()
+        return [PSCustomObject]@{ value = @(
+            [PSCustomObject]@{ principalId='u-admin'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10'; assignmentType='Assigned' }
+            [PSCustomObject]@{ principalId='g-helpdesk'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10'; assignmentType='Activated'
+                               startDateTime=$nowUtc.AddHours(-1).ToString('o'); endDateTime=$nowUtc.AddHours(7).ToString('o') }
+            [PSCustomObject]@{ principalId='u-legacy'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10'; assignmentType='Activated'
+                               startDateTime=$nowUtc.AddDays(-1).AddHours(-8).ToString('o'); endDateTime=$nowUtc.AddDays(-1).ToString('o') }
         )}
     }
     if ($Uri -match '/roleManagement/directory/roleEligibilityScheduleInstances') {
@@ -301,8 +326,14 @@ function Invoke-MgGraphRequest {
                                methodsRegistered=@('mobilePhone','microsoftAuthenticatorPush'); systemPreferredAuthenticationMethods=@('push')
                                isSystemPreferredAuthenticationMethodEnabled=$true
                                lastUpdatedDateTime='2026-08-17T03:12:44Z' }
-            [PSCustomObject]@{ id='u-pimgroup'; isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
+            [PSCustomObject]@{ id='u-b2b'; isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
                                methodsRegistered=@('mobilePhone','microsoftAuthenticatorPush'); systemPreferredAuthenticationMethods=@('push')
+                               isSystemPreferredAuthenticationMethodEnabled=$true
+                               lastUpdatedDateTime='2026-08-17T03:12:44Z' }
+            # Ingrid is external and holds only a phone: the separate external group, not in
+            # BlockedAtRetirement, because she cannot register a passkey here yet.
+            [PSCustomObject]@{ id='u-pimgroup'; isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
+                               methodsRegistered=@('mobilePhone'); systemPreferredAuthenticationMethods=@('sms')
                                isSystemPreferredAuthenticationMethodEnabled=$true
                                lastUpdatedDateTime='2026-08-17T03:12:44Z' }
             [PSCustomObject]@{ id='u-svc';    isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
@@ -373,7 +404,7 @@ Describe 'A default run against a stubbed tenant' {
     It 'reconciles the no-passkey lists with the users without a passkey, and warns of no gap' {
         # Kept + held back is every user without a passkey except the pattern-excluded. The
         # run checks this itself and warns per unlisted user; a reconciling tenant prints none.
-        $listed = $script:Summary.NoPasskeyNonprivileged + $script:Summary.NoPasskeyPrivilegedOmitted
+        $listed = $script:Summary.NoPasskeyNonprivileged + $script:Summary.NoPasskeyPrivilegedOmitted + $script:Summary.NoPasskeyExternalOmitted
         $listed | Should -BeLessOrEqual $script:Summary.UsersWithoutPasskey
         $listed | Should -BeGreaterOrEqual ($script:Summary.UsersWithoutPasskey - $script:Summary.UsersExcludedByPattern)
         "$script:StdOut$script:StdErr" | Should -Not -Match 'on neither no-passkey list'
@@ -385,12 +416,12 @@ Describe 'A default run against a stubbed tenant' {
         (Join-Path $script:OutDir 'assessment.html') | Should -Not -Exist
     }
 
-    It 'writes the trimmed nineteen-column schema' {
+    It 'writes the trimmed twenty-two-column schema' {
         $columns = @(Import-Csv -LiteralPath $script:CsvPath)[0].PSObject.Properties.Name
         $columns | Should -Be @(
-            'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'DisplayName', 'UserPrincipalName',
+            'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'ExternalUser', 'DisplayName', 'UserPrincipalName',
             'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
-            'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
+            'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'SurvivingMfaMethods', 'PasskeyMethods',
             'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
         )
     }
@@ -556,7 +587,7 @@ Describe 'A default run against a stubbed tenant' {
         # Dale and svc-scanner also default to a phone prompt, but both are already
         # BlockedAtRetirement and must not inflate this separate count.
         $script:Summary.UsersDefaultingToPhonePrompt | Should -Be 1
-        $script:StdOut | Should -Match 'not locked out but still default to SMS or voice'
+        $script:StdOut | Should -Match 'not stopped at sign-in but still default to SMS or voice'
     }
 
     It 'reports passkey adoption separately from the lockout number' {
@@ -591,6 +622,56 @@ Describe 'A default run against a stubbed tenant' {
 
         $inFile | Should -BeLessThan $script:Summary.UsersWithPasskey
         $script:Summary.UsersWithPasskey | Should -Be 3
+    }
+
+    It 'counts who has MFA beyond SMS and voice over every enabled user, unknown apart' {
+        # Report rows in the stub: Authenticator push (three), passkeys (two), a FIDO2 key
+        # and an OATH code hold a surviving method; phone plus email, an office phone, and
+        # two phone-only users do not. Passkey holders are a subset of the surviving count.
+        $script:Summary.UsersWithSurvivingMfa | Should -Be 7
+        $script:Summary.UsersWithoutSurvivingMfa | Should -Be 4
+        $script:Summary.UsersWithSurvivingMfa | Should -BeGreaterOrEqual $script:Summary.UsersWithPasskey
+        ($script:Summary.UsersWithSurvivingMfa + $script:Summary.UsersWithoutSurvivingMfa + $script:Summary.UsersMissingFromReport) |
+            Should -Be $script:Summary.EnabledUsersAssessed
+        $script:StdOut | Should -Match 'MFA beyond SMS and voice'
+        $script:StdOut | Should -Match 'With \+ without \+ unknown = 7 \+ 4 \+ \d+ = \d+ enabled users assessed'
+    }
+
+    It 'fills the column from the same rows the counts are taken from' {
+        foreach ($row in @(Import-Csv -LiteralPath $script:CsvPath)) {
+            if ($row.AllMethodsRegistered -eq '(no row in registration report)') { $row.SurvivingMfaMethods | Should -BeExactly ''; continue }
+            if ($row.PasskeyMethods) { $row.SurvivingMfaMethods | Should -Match ([regex]::Escape(($row.PasskeyMethods -split '; ')[0])) }
+            if ($row.BlockedAtRetirement -eq 'True') { $row.SurvivingMfaMethods | Should -BeExactly '' }
+        }
+    }
+
+    It 'writes who satisfies MFA and who needs setup for every known user, without -IncludeUnaffected' {
+        # The default run, not -IncludeUnaffected: the two files cover the whole tenant even
+        # though the assessment CSV carries only affected users.
+        $satisfied = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_MfaSatisfied.csv'))
+        $needs = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_MfaNeedsSetup.csv'))
+
+        $satisfied.Count | Should -Be $script:Summary.UsersWithSurvivingMfa
+        $needs.Count | Should -Be $script:Summary.UsersWithoutSurvivingMfa
+        ($satisfied.Count + $needs.Count + $script:Summary.UsersMissingFromReport) | Should -Be $script:Summary.EnabledUsersAssessed
+
+        # Disjoint, and nobody missing from the report is in either.
+        @($satisfied.UserId | Where-Object { $_ -in $needs.UserId }).Count | Should -Be 0
+        @($satisfied + $needs | Where-Object { $_.AllMethodsRegistered -eq '(no row in registration report)' }).Count | Should -Be 0
+
+        # More satisfied users than the default assessment CSV carries: the passkey holders
+        # outside every retiring scope are in the file and not in the CSV.
+        $csvIds = @(Import-Csv -LiteralPath $script:CsvPath).UserId
+        @($satisfied | Where-Object { $_.UserId -notin $csvIds }).Count | Should -BeGreaterThan 0
+
+        foreach ($row in $satisfied) { $row.SurvivingMfaMethods | Should -Not -BeNullOrEmpty }
+        foreach ($row in $needs) { $row.Gap | Should -Not -BeNullOrEmpty; $row.RegisterThis | Should -Not -BeNullOrEmpty }
+
+        $script:Summary.MfaSatisfiedPath | Should -Match '_MfaSatisfied\.csv$'
+        $script:Summary.MfaNeedsSetupPath | Should -Match '_MfaNeedsSetup\.csv$'
+        $script:StdOut | Should -Match 'Holding one:\s+\S+_MfaSatisfied\.csv'
+        $script:StdOut | Should -Match 'Holding none:\s+\S+_MfaNeedsSetup\.csv'
+        $script:StdOut | Should -Match '1 user\(s\) with no row in the registration report are in neither file'
     }
 
     It 'leaves users with no registration row out of both passkey figures' {
@@ -671,6 +752,27 @@ Describe 'A default run against a stubbed tenant' {
             $campaign.UserPrincipalName | Should -Not -Contain $row.UserPrincipalName
             $wider.UserPrincipalName | Should -Not -Contain $row.UserPrincipalName
         }
+    }
+
+    It 'holds external users out of all three targeting exports, and counts them per file' {
+        # Kim is a nonprivileged B2B member with a phone and no passkey: on both lists by
+        # every other rule. Ingrid is external and also PIM for Groups eligible, so she is
+        # counted as privileged only -- privileged wins, and nobody is in two buckets.
+        $campaign = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_SmsVoiceUsers_NoPasskey.csv'))
+        $wider = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_NoPasskey_Nonprivileged.csv'))
+        $import = @(Get-Content -LiteralPath (Join-Path $script:OutDir 'assessment_CampaignGroup_Import.csv'))
+        foreach ($upn in 'kim@fabrikam-example.com', 'ingrid@fabrikam-example.com') {
+            $campaign.UserPrincipalName | Should -Not -Contain $upn
+            $wider.UserPrincipalName | Should -Not -Contain $upn
+        }
+        foreach ($id in 'u-b2b', 'u-pimgroup') { $import | Should -Not -Contain $id }
+
+        $script:Summary.NoPasskeyExternalOmitted | Should -Be 1
+        $script:Summary.CampaignExternalOmitted | Should -Be 1
+        # The counts are the files' row counts, and the omitted buckets are the rest.
+        $script:Summary.NoPasskeyNonprivileged | Should -Be $wider.Count
+        $script:Summary.CampaignCandidates | Should -Be $campaign.Count
+        $script:StdOut | Should -Match 'External users held out of the lists \(they cannot register a passkey in this tenant\): 1 from the no-passkey export, 1 from the SMS/voice campaign list\.'
     }
 
     It 'keeps privileged users visible and identified in the tenant-wide assessment' {
@@ -846,6 +948,50 @@ Describe 'A default run against a stubbed tenant' {
         ($rows | Where-Object UserPrincipalName -eq 'marcus@fabrikam-example.com').BlockedAtRetirement | Should -Be 'False'
     }
 
+    It 'gives each user the date Microsoft gives them, and splits the blocked count by it' {
+        # Dale is a standing Global Administrator and svc-scanner one through g-helpdesk's
+        # PIM activation: both 2027-07-01. Rosalind's Global Administrator activation ended
+        # yesterday, so she is on 2027-02-01. Ingrid is a B2B member: external, 2027-07-01.
+        $rows = @(Import-Csv -LiteralPath $script:CsvPath)
+        $dateOf = { param($upn) ($rows | Where-Object UserPrincipalName -eq $upn).RetirementDate }
+        & $dateOf 'dale@fabrikam-example.com' | Should -BeExactly '2027-07-01'
+        & $dateOf 'svc-scanner@fabrikam-example.com' | Should -BeExactly '2027-07-01'
+        & $dateOf 'ingrid@fabrikam-example.com' | Should -BeExactly '2027-07-01'
+        & $dateOf 'rosalind@fabrikam-example.com' | Should -BeExactly '2027-02-01'
+        & $dateOf 'marcus@fabrikam-example.com' | Should -BeExactly '2027-02-01'
+
+        $script:Summary.GlobalAdminDateComplete | Should -BeTrue
+        $script:Summary.BlockedFromFeb1 | Should -Be 1
+        $script:Summary.BlockedFromJul1 | Should -Be 2
+        ($script:Summary.BlockedFromFeb1 + $script:Summary.BlockedFromJul1) | Should -Be $script:Summary.BlockedAtRetirement
+        $script:StdOut | Should -Match '2 user\(s\) are active Global Administrators, so Microsoft gives them until 2027-07-01'
+        $script:StdOut | Should -Match '2027-07-01  Later date for active Global Administrators and external users'
+    }
+
+    It 'reports an external user with only a phone as a separate group, outside the stopped count' {
+        # Ingrid is a B2B member (userType Member, federated identity) holding only a phone.
+        # Her row keeps BlockedAtRetirement True -- a phone is her only MFA -- and ExternalUser
+        # tells her apart; the summary counts her in ExternalPhoneOnly, not BlockedAtRetirement.
+        $rows = @(Import-Csv -LiteralPath $script:CsvPath)
+        $ingrid = $rows | Where-Object UserPrincipalName -eq 'ingrid@fabrikam-example.com'
+        $ingrid.ExternalUser | Should -Be 'True'
+        $ingrid.BlockedAtRetirement | Should -Be 'True'
+        $ingrid.RetirementDate | Should -BeExactly '2027-07-01'
+        $ingrid.NextStep | Should -Match '^External user: a passkey cannot be registered for external users in this tenant yet'
+        $ingrid.Reason | Should -Match 'External user: a passkey cannot be registered for them in this tenant yet'
+        ($rows | Where-Object UserPrincipalName -eq 'marcus@fabrikam-example.com').ExternalUser | Should -Be 'False'
+
+        $script:Summary.ExternalPhoneOnly | Should -Be 1
+        # The population identity: every candidate row flagged BlockedAtRetirement is in
+        # exactly one of the two counts.
+        $flagged = @($rows | Where-Object { $_.BlockedAtRetirement -eq 'True' -and $_.Risk -ne 'Excluded' }).Count
+        ($script:Summary.BlockedAtRetirement + $script:Summary.ExternalPhoneOnly) | Should -Be $flagged
+        ($script:Summary.BlockedFromFeb1 + $script:Summary.BlockedFromJul1) | Should -Be $script:Summary.BlockedAtRetirement
+
+        $script:StdOut | Should -Match '1 user\(s\) are external users whose only MFA method here is a phone'
+        $script:StdOut | Should -Not -Match 'locked out'
+    }
+
     It 'reports whether the users being told to move can actually move' {
         # The fixture is deliberately the shape that looks migration-ready and is not:
         # passkeys are enabled, but scoped to a pilot group containing only the user who
@@ -981,7 +1127,10 @@ Describe 'A run with no -OutputPath' {
         if (-not (Test-Path -LiteralPath $pwshPath)) { $pwshPath = 'pwsh' }
 
         $script:RepoRoot = Split-Path -Parent (Get-AssessmentScriptPath)
-        $script:DefaultLabel = 'EndToEndDefaultPathTest'
+        # Unique per run: this run writes into the repository's own reports\ folder, and two
+        # suites run side by side (one per time zone) once shared a fixed name there, so the
+        # first to finish deleted the other's files before it could assert on them.
+        $script:DefaultLabel = 'EndToEndDefaultPathTest-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
         $script:DefaultReportsDir = Join-Path $script:RepoRoot (Join-Path 'reports' $script:DefaultLabel)
         Remove-Item -LiteralPath $script:DefaultReportsDir -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -1018,10 +1167,10 @@ Describe 'A run with no -OutputPath' {
     }
 
     It 'writes under reports\<tenant>\, which .gitignore excludes wholesale' {
-        # The file is dated by the run's UTC date, read here from the run itself: the local
-        # date from Get-Date is a day behind it on an evening west of UTC, and either clock
-        # can cross midnight between the run and this assertion.
-        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).UtcDateTime.ToString('yyyy-MM-dd')
+        # The file is dated by the run's local date, read here from the run itself: the clock
+        # can cross midnight between the run and this assertion. The child inherits this
+        # process's zone, so its local date and ours agree for the same instant.
+        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).LocalDateTime.ToString('yyyy-MM-dd')
         $expected = Join-Path $script:DefaultReportsDir ('{0}_{1}.csv' -f $script:DefaultLabel, $runDay)
         $expected | Should -Exist
         $script:DefaultSummary.OutputPath | Should -Be (Resolve-Path -LiteralPath $expected).Path
@@ -1032,7 +1181,7 @@ Describe 'A run with no -OutputPath' {
     }
 
     It 'still writes the action list beside it' {
-        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).UtcDateTime.ToString('yyyy-MM-dd')
+        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).LocalDateTime.ToString('yyyy-MM-dd')
         (Join-Path $script:DefaultReportsDir ('{0}_{1}_ActionList.csv' -f $script:DefaultLabel, $runDay)) | Should -Exist
     }
 }
@@ -1065,7 +1214,7 @@ Describe 'A run whose privilege discovery fails' {
         throw $exception
     }
 '@
-        $marker = "    if (`$Uri -match '/roleManagement/directory/roleAssignments') {"
+        $marker = "    if (`$Uri -match '/roleManagement/directory/roleAssignments\?') {"
         $stub.IndexOf($marker) | Should -BeGreaterThan 0
         $stub = $stub.Replace($marker, $denyInjection + $marker)
         $stub | Set-Content -LiteralPath (Join-Path $denyModuleDir 'Microsoft.Graph.Authentication.psm1')
@@ -1135,8 +1284,27 @@ Describe 'A run whose privilege discovery fails' {
         $script:DenySummary.CampaignCandidates | Should -BeNullOrEmpty
         $script:DenySummary.NoPasskeyNonprivileged | Should -BeNullOrEmpty
         $script:DenySummary.PrivilegedUsersFound | Should -BeNullOrEmpty
+        # Whether an external user would have been held back as privileged instead is part of
+        # what could not be read, so the external counts are unknown too.
+        $script:DenySummary.PSObject.Properties.Name | Should -Contain 'NoPasskeyExternalOmitted'
+        $script:DenySummary.NoPasskeyExternalOmitted | Should -BeNullOrEmpty
+        $script:DenySummary.CampaignExternalOmitted | Should -BeNullOrEmpty
         # A zero here would read as a measured result rather than a missing one.
         $script:DenySummary.CampaignCandidates | Should -Not -Be 0
+    }
+
+    It 'puts every internal user on the earlier date and reports the split as unknown' {
+        # Dale is a standing Global Administrator, but this run could not establish it: he
+        # is shown on 2027-02-01, the date that is safe to work to. Ingrid is external,
+        # which does not depend on any role read, so she keeps 2027-07-01.
+        $rows = @(Import-Csv -LiteralPath $script:DenyCsv)
+        ($rows | Where-Object UserPrincipalName -eq 'dale@fabrikam-example.com').RetirementDate | Should -BeExactly '2027-02-01'
+        ($rows | Where-Object UserPrincipalName -eq 'ingrid@fabrikam-example.com').RetirementDate | Should -BeExactly '2027-07-01'
+        $script:DenySummary.GlobalAdminDateComplete | Should -BeFalse
+        $script:DenySummary.BlockedFromFeb1 | Should -BeNullOrEmpty
+        $script:DenySummary.BlockedFromJul1 | Should -BeNullOrEmpty
+        $script:DenySummary.BlockedFromJul1 | Should -Not -Be 0
+        $script:DenyStdOut | Should -Match 'could not be determined; every internal user is shown on 2027-02-01'
     }
 
     It 'marks every row not determined rather than blank' {

@@ -297,6 +297,19 @@ $script:GraphBeta = 'https://graph.microsoft.com/beta'
 # The two non-verdicts the PerUserMfaState column can carry. Both are deliberately not
 # blank: an empty cell in a spreadsheet reads as "no", and "no" is exactly the answer this
 # column must never give when it does not know.
+# The Global Administrator role. For built-in roles the definition id IS the template id,
+# the same in every tenant, so it can be matched without reading role definitions:
+# https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference#all-roles
+$script:GlobalAdminRoleId = '62e90394-69f5-4237-9190-012177145e10'
+
+# The two retirement dates, as the per-user RetirementDate column spells them. Microsoft
+# gives active Global Administrators and external users until 2027-07-01; everyone else,
+# internal guests and PIM-eligible-but-not-activated Global Administrators included, meets
+# the blocking prompt on 2027-02-01. The SMS and voice retirement FAQ:
+# https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq
+$script:RetirementDateStandard = '2027-02-01'
+$script:RetirementDateLater = '2027-07-01'
+
 $script:PerUserMfaNotChecked = '(not checked)'
 $script:PerUserMfaUnreadable = '(unreadable)'
 
@@ -522,8 +535,15 @@ function Get-DefaultOutputPath {
     }
     if (-not $label) { $label = $TenantGuid }
 
+    # Dated by the operator's own calendar day, not the UTC one. A run at 18:30 in Chicago
+    # is a 00:30 UTC run the next day; naming it for tomorrow put an evening correction run
+    # beside the morning's file instead of replacing it, and dated a ticket attachment a
+    # day the operator had not reached yet. A UTC instant is converted here so callers can
+    # keep passing the run's UTC start time; anything else is taken as already local.
+    $day = if ($RunDate.Kind -eq [System.DateTimeKind]::Utc) { $RunDate.ToLocalTime() } else { $RunDate }
+
     $folder = Join-Path -Path $BaseDirectory -ChildPath (Join-Path 'reports' $label)
-    return Join-Path -Path $folder -ChildPath ('{0}_{1:yyyy-MM-dd}.csv' -f $label, $RunDate)
+    return Join-Path -Path $folder -ChildPath ('{0}_{1:yyyy-MM-dd}.csv' -f $label, $day)
 }
 
 function Connect-AssessmentGraph {
@@ -1359,6 +1379,16 @@ function Get-PrivilegedUserSet {
     $roleHoldingGroups = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $groupQueue = [System.Collections.Generic.Queue[string]]::new()
 
+    # Enabled users holding Global Administrator ACTIVE at $Now, standing or activated
+    # through PIM. Kept apart from $privileged because it answers a different question --
+    # not "hold this user out of a campaign" but "which retirement date applies": Microsoft
+    # moves an active Global Administrator to 2027-07-01 and leaves one who is merely
+    # PIM-eligible on 2027-02-01. A failure to answer it has its own gap list: it does not
+    # withhold the targeting exports (an activatable Global Administrator is already held
+    # back by the eligibility read), it only stops the tool from claiming the later date.
+    $globalAdmins = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $globalAdminGaps = [System.Collections.Generic.List[string]]::new()
+
     # Records how each user was found, so the assessment row can say why a name was held
     # back rather than leaving the operator to guess. A user found twice keeps both labels
     # and is still one user in the set -- the HashSet is what makes the count idempotent.
@@ -1382,7 +1412,7 @@ function Get-PrivilegedUserSet {
     # 403, 500, a throttle that outlived its retries -- is a gap, because the members of
     # that group are exactly the people who would otherwise be targeted.
     $expandGroup = {
-        param([string]$PrincipalId, [string]$Source)
+        param([string]$PrincipalId, [string]$Source, [bool]$GlobalAdmin = $false)
 
         try {
             $members = Get-GraphCollection -Uri "$script:GraphBase/groups/$([uri]::EscapeDataString($PrincipalId))/transitiveMembers/microsoft.graph.user?`$select=id&`$top=999"
@@ -1405,7 +1435,10 @@ function Get-PrivilegedUserSet {
 
         foreach ($member in $members) {
             $memberId = [string](Get-PropertyValue $member 'id')
-            if ($EnabledUserIndex.ContainsKey($memberId)) { & $noteSource $memberId $Source }
+            if ($EnabledUserIndex.ContainsKey($memberId)) {
+                & $noteSource $memberId $Source
+                if ($GlobalAdmin) { [void]$globalAdmins.Add($memberId) }
+            }
         }
     }
 
@@ -1421,12 +1454,58 @@ function Get-PrivilegedUserSet {
                 $gaps.Add('A directory role assignment was returned with no principalId and could not be attributed')
                 continue
             }
-            if ($EnabledUserIndex.ContainsKey($principalId)) { & $noteSource $principalId 'Active role' }
-            else { & $expandGroup $principalId 'Active role via group' }
+            # GUIDs compared case-insensitively: Graph returns them lower-case, but nothing
+            # promises it, and a miss here moves a Global Administrator's date earlier.
+            $isGlobalAdmin = [string](Get-PropertyValue $assignment 'roleDefinitionId') -eq $script:GlobalAdminRoleId
+            if ($EnabledUserIndex.ContainsKey($principalId)) {
+                & $noteSource $principalId 'Active role'
+                if ($isGlobalAdmin) { [void]$globalAdmins.Add($principalId) }
+            }
+            else { & $expandGroup $principalId 'Active role via group' $isGlobalAdmin }
         }
     }
     catch {
         $gaps.Add("Active directory role assignments could not be read: $(Get-PrivilegeReadHint -ErrorRecord $_)")
+    }
+
+    # --- Active Global Administrator, including a PIM activation. roleAssignmentScheduleInstances
+    #     lists what is active now, "made through assignments and activation requests, and
+    #     directly through the role assignments API"
+    #     (https://learn.microsoft.com/graph/api/rbacapplication-list-roleassignmentscheduleinstances),
+    #     under the RoleManagement.Read.Directory already requested. Read for Global
+    #     Administrator only, because the date is the only thing it decides, and a user it
+    #     finds is a privileged one too ('Active role'), so the targeting exports agree with
+    #     the date. Groups are expanded like any role-holding group.
+    #
+    #     A tenant without a PIM license cannot have an activation, so the license refusal
+    #     is an answer here as it is for eligibility. Any other failure goes to the Global
+    #     Administrator gaps: standing assignments above still count, activations are unknown.
+    try {
+        $activeGa = Get-GraphCollection -Uri "$script:GraphBase/roleManagement/directory/roleAssignmentScheduleInstances?`$filter=roleDefinitionId eq '$script:GlobalAdminRoleId'&`$select=principalId,roleDefinitionId,assignmentType,startDateTime,endDateTime"
+        foreach ($instance in $activeGa) {
+            $principalId = [string](Get-PropertyValue $instance 'principalId')
+            if ([string]::IsNullOrWhiteSpace($principalId)) {
+                $globalAdminGaps.Add('An active Global Administrator assignment was returned with no principalId and could not be attributed')
+                continue
+            }
+            # Re-checked, not trusted, for the same reason as eligibility: an expired
+            # activation must not keep somebody on the later date.
+            if (-not (Test-AssignmentWindowActive -Record $instance -Now $Now)) { continue }
+            # The filter is the server's; checked again so an ignored filter cannot move
+            # every role holder in the tenant to the later date.
+            if ([string](Get-PropertyValue $instance 'roleDefinitionId') -ne $script:GlobalAdminRoleId) { continue }
+
+            if ($EnabledUserIndex.ContainsKey($principalId)) {
+                & $noteSource $principalId 'Active role'
+                [void]$globalAdmins.Add($principalId)
+            }
+            else { & $expandGroup $principalId 'Active role via group' $true }
+        }
+    }
+    catch {
+        if (-not (Test-PimNotLicensed -ErrorRecord $_)) {
+            $globalAdminGaps.Add("Active Global Administrator assignments, including PIM activations, could not be read: $(Get-PrivilegeReadHint -ErrorRecord $_)")
+        }
     }
 
     # --- PIM eligibility. An empty collection is a real answer: a tenant with no Entra ID
@@ -1542,6 +1621,12 @@ function Get-PrivilegedUserSet {
         # False when Graph answered that the tenant has no PIM license. The note says so,
         # because "no PIM-eligible roles" reads differently when PIM cannot be in use.
         PimLicensed = $pimLicensed
+        # Enabled users with Global Administrator active at $Now, standing or activated.
+        GlobalAdminUserIds = $globalAdmins
+        # Whether that set can be vouched for. Any privilege gap counts too: a role-holding
+        # group whose members could not be read may be the Global Administrator group.
+        GlobalAdminComplete = ($gaps.Count -eq 0 -and $globalAdminGaps.Count -eq 0)
+        GlobalAdminGaps = @($globalAdminGaps)
         CoverageNote = 'Held back: directory roles held directly or through a group, active or PIM-eligible; PIM for Groups eligibility (member or owner) on any group holding a role; and, as a conservative campaign exclusion rather than a role assignment, standing owners of a group that holds an active or PIM-eligible role. Not covered: privilege outside Microsoft Entra directory roles, such as Azure RBAC and app roles.' +
             $(if (-not $pimLicensed) { ' This tenant is not licensed for PIM (Graph answered AadPremiumLicenseRequired), and Microsoft removes eligible role assignments when that license lapses, so no PIM-eligible role was there to hold back.' } else { '' })
     }
@@ -1641,6 +1726,63 @@ function Get-RiskAssessment {
     return @('Informational', 'No resolved SMS/voice migration exposure.')
 }
 
+function Test-ExternalUser {
+    # Whether a user authenticates with credentials homed outside this tenant, which is what
+    # Microsoft means by an external user when it gives them until 2027-07-01. Not userType:
+    # Microsoft states the two are independent -- a B2B member is external, an internal
+    # guest is not, and internal guests stay on 2027-02-01
+    # (https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq).
+    #
+    # Two signals, from "Understand and manage the properties of B2B guest users"
+    # (https://learn.microsoft.com/entra/external-id/user-properties) and the objectIdentity
+    # resource (https://learn.microsoft.com/graph/api/resources/objectidentity):
+    #
+    #   * An identity whose signInType is 'federated': credentials issued by somebody else
+    #     (ExternalAzureAD, a Microsoft account, google.com, mail one-time passcode, a SAML
+    #     issuer). A local account's identities carry the tenant's own domain under
+    #     'userPrincipalName', 'emailAddress' or 'userName' instead. The signInType is used
+    #     rather than the issuer string because Learn names the issuer two ways for an
+    #     Entra guest (ExternalAzureAD, or the guest's own domain), and either way the
+    #     identity is federated.
+    #   * externalUserState set at all. Before an invitation is redeemed the identities
+    #     still show the host's domain, so without this a pending B2B invitee would read as
+    #     internal. Learn: 'PendingAcceptance' or 'Accepted' for invited users, null for
+    #     everyone else.
+    #
+    # Everything else is internal -- including a user whose identities did not come back.
+    # That is the conservative direction: it gives the earlier date, so an unread property
+    # can make a deadline look closer than it is, never further away.
+    param([Parameter(Mandatory)][AllowNull()]$User)
+
+    if ($null -eq $User) { return $false }
+    if (-not [string]::IsNullOrWhiteSpace([string](Get-PropertyValue $User 'externalUserState'))) { return $true }
+    foreach ($identity in @(Get-PropertyValue $User 'identities')) {
+        if ($null -eq $identity) { continue }
+        if ([string](Get-PropertyValue $identity 'signInType') -eq 'federated') { return $true }
+    }
+    return $false
+}
+
+function Get-UserRetirementDate {
+    # The date Microsoft's blocking prompt applies to one user, as RetirementDate spells it.
+    # Active Global Administrators and external users have until 2027-07-01; everyone else
+    # 2027-02-01. When the Global Administrator read was incomplete only external users
+    # get the later date: a deadline shown too early costs a technician a day of work, one
+    # shown too late costs a user their sign-in.
+    param(
+        [Parameter(Mandatory)][bool]$IsExternal,
+        [Parameter(Mandatory)][bool]$IsActiveGlobalAdmin,
+        [Parameter(Mandatory)][bool]$GlobalAdminComplete
+    )
+
+    #
+    # Literal dates rather than the script-scope constants: this function is lifted into
+    # tests and the sample generator, which do not run the script's top level.
+    if ($IsExternal) { return '2027-07-01' }
+    if ($IsActiveGlobalAdmin -and $GlobalAdminComplete) { return '2027-07-01' }
+    return '2027-02-01'
+}
+
 function Test-UpnExcluded {
     # Whether a UPN matches any operator-supplied exclusion pattern.
     #
@@ -1685,6 +1827,126 @@ function Test-OnlyPhoneBasedMfa {
 
     $surviving = @($MethodsRegistered | Where-Object { $_ -in $SurvivingMfaMethods })
     return ($surviving.Count -eq 0)
+}
+
+function Get-SurvivingMfaMethodList {
+    # Which of a user's registered methods both survive the retirement and satisfy MFA on
+    # their own ($survivingMfaMethods), as a sorted, semicolon-joined string, or empty when
+    # none do. It answers "who has MFA beyond SMS and voice" per user, in the same shape as
+    # PasskeyMethods: blank means none, and passkeys appear here too because they survive.
+    #
+    # Email, security questions and a Temporary Access Pass are left out: they survive but
+    # do not satisfy MFA alone, so listing them would make a phone-only user look covered.
+    # An unrecognized method is left out for the same reason it is everywhere else: an
+    # unknown spelling must make a user look more exposed, never less.
+    param(
+        [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][string[]]$MethodsRegistered,
+        [Parameter(Mandatory)][string[]]$SurvivingMfaMethods
+    )
+
+    if ($null -eq $MethodsRegistered) { return '' }
+
+    $found = @($MethodsRegistered | Where-Object { $_ -in $SurvivingMfaMethods } | Sort-Object -Unique)
+    if ($found.Count -eq 0) { return '' }
+    return ($found -join '; ')
+}
+
+# The two MFA coverage files. Both are read by somebody deciding whom to contact, so the
+# columns lead with what that person needs and stop before anything they would not use.
+$script:MfaSatisfiedColumns = @(
+    'DisplayName', 'UserPrincipalName', 'UserType', 'ExternalUser', 'IsAdmin',
+    'SurvivingMfaMethods', 'PasskeyMethods', 'PhoneMethodsRegistered', 'DaysSinceLastSignIn', 'UserId'
+)
+$script:MfaNeedsSetupColumns = @(
+    'Gap', 'RegisterThis', 'DisplayName', 'UserPrincipalName', 'UserType', 'ExternalUser', 'IsAdmin',
+    'PrivilegeSource', 'BlockedAtRetirement', 'RetirementDate', 'AllMethodsRegistered', 'DaysSinceLastSignIn', 'UserId'
+)
+
+function Get-MfaCoverage {
+    # Splits every enabled user into the three answers to "who can satisfy MFA once SMS and
+    # voice are retired": a surviving method is registered, none is, or the registration
+    # report has no row so nobody knows. The summary counts and the two files are both taken
+    # from what this returns, so a count quoted from the console is the row count of the file.
+    #
+    # Unknown users go in neither file. Putting them in NeedsSetup would tell an account
+    # manager to chase somebody who may be fine; leaving them out silently would let the two
+    # files read as the whole tenant. They are returned as a count, and the console says so.
+    #
+    # Registration only. Nothing here says the method is used, so neither file is "ready".
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows)
+
+    $satisfied = [System.Collections.Generic.List[object]]::new()
+    $needsSetup = [System.Collections.Generic.List[object]]::new()
+    $unknown = 0
+
+    foreach ($row in $Rows) {
+        $all = [string](Get-PropertyValue $row 'AllMethodsRegistered')
+        if ($all -eq $script:NoReportRowMarker) { $unknown++; continue }
+
+        $external = Test-RowFlag (Get-PropertyValue $row 'ExternalUser')
+        $admin = Test-RowFlag (Get-PropertyValue $row 'IsAdmin')
+        $surviving = [string](Get-PropertyValue $row 'SurvivingMfaMethods')
+
+        if ($surviving) {
+            $satisfied.Add([PSCustomObject][ordered]@{
+                    DisplayName            = Get-PropertyValue $row 'DisplayName'
+                    UserPrincipalName      = Get-PropertyValue $row 'UserPrincipalName'
+                    UserType               = Get-PropertyValue $row 'UserType'
+                    ExternalUser           = $external
+                    IsAdmin                = $admin
+                    SurvivingMfaMethods    = $surviving
+                    PasskeyMethods         = Get-PropertyValue $row 'PasskeyMethods'
+                    PhoneMethodsRegistered = Get-PropertyValue $row 'PhoneMethodsRegistered'
+                    DaysSinceLastSignIn    = Get-PropertyValue $row 'DaysSinceLastSignIn'
+                    UserId                 = Get-PropertyValue $row 'UserId'
+                })
+            continue
+        }
+
+        # Why they cannot satisfy MFA, in the words an account manager can repeat. Three
+        # different conversations: losing the phone, never having had anything, and holding
+        # only methods (email, a temporary access pass) that do not count on their own.
+        $phone = [string](Get-PropertyValue $row 'PhoneMethodsRegistered')
+        $retirementDate = [string](Get-PropertyValue $row 'RetirementDate')
+        $gap = if ($phone) {
+            if ($retirementDate) { "SMS or voice is their only MFA method; it is retired for them on $retirementDate" } else { 'SMS or voice is their only MFA method' }
+        }
+        elseif ([string]::IsNullOrWhiteSpace($all)) { 'No MFA method registered' }
+        else { 'No method that satisfies MFA on its own' }
+
+        # External first, privileged second: a passkey cannot be registered for an external
+        # user in this tenant (Learn, passkey known issues), so the privileged instruction
+        # would be one they cannot follow. The same order every other external surface uses.
+        $privilegeSource = [string](Get-PropertyValue $row 'PrivilegeSource')
+        $privileged = $admin -or ($privilegeSource -and $privilegeSource -ne '(not determined)')
+        $registerThis = if ($external) {
+            'Microsoft Authenticator or another surviving method in this tenant, or trust MFA from their home tenant (a passkey could not be registered for external users here when assessed)'
+        }
+        elseif ($privileged) { 'A FIDO2 security key or platform passkey, set up with the user directly' }
+        else { 'A passkey or Microsoft Authenticator' }
+
+        $needsSetup.Add([PSCustomObject][ordered]@{
+                Gap                  = $gap
+                RegisterThis         = $registerThis
+                DisplayName          = Get-PropertyValue $row 'DisplayName'
+                UserPrincipalName    = Get-PropertyValue $row 'UserPrincipalName'
+                UserType             = Get-PropertyValue $row 'UserType'
+                ExternalUser         = $external
+                IsAdmin              = $admin
+                PrivilegeSource      = $privilegeSource
+                BlockedAtRetirement  = Test-RowFlag (Get-PropertyValue $row 'BlockedAtRetirement')
+                RetirementDate       = $retirementDate
+                AllMethodsRegistered = $all
+                DaysSinceLastSignIn  = Get-PropertyValue $row 'DaysSinceLastSignIn'
+                UserId               = Get-PropertyValue $row 'UserId'
+            })
+    }
+
+    return [PSCustomObject]@{
+        Satisfied  = $satisfied.ToArray()
+        NeedsSetup = $needsSetup.ToArray()
+        Unknown    = $unknown
+    }
 }
 
 function Get-PasskeyMethodList {
@@ -1775,6 +2037,14 @@ function Get-RemediationStep {
         # See Get-RiskAssessment. Empty means the legacy state was not read.
         [string]$PerUserMfaState = '',
 
+        # Not part of the band, so not the contradiction the note above guards against.
+        # It changes which method the Moderate advice tells somebody to confirm: a passkey
+        # cannot be registered for an external user in this tenant, so "confirm a
+        # phishing-resistant method" sends the technician looking for something that
+        # cannot be there. Critical and High external rows take their advice from
+        # Get-RetirementWording instead and never reach this function in a live run.
+        [switch]$ExternalUser,
+
         # The clock this advice is written against, so a report is internally consistent:
         # the countdown tiles key off the assessment time, and the steps beneath them have
         # to key off the same instant or one document can say both "15 days until
@@ -1810,17 +2080,22 @@ function Get-RemediationStep {
             return $legacyPrefix + $(if ($Now -lt [datetime]'2026-09-01') { 'Include in the passkey registration campaign. The user is in scope with no passwordless method, so they will be auto-enabled and nudged on 2026-09-01 whether or not you act first.' } else { 'Include in the passkey registration campaign. The user is in scope with no passwordless method, so they were auto-enabled on 2026-09-01 and are already being nudged to register at sign-in.' })
         }
         'Moderate' {
+            $confirmMethod = if (-not $ExternalUser) { 'a phishing-resistant method' }
+            else {
+                $passkeyState = if ($Now -lt [datetime]'2027-07-01') { 'cannot be registered for external users in this tenant yet' } else { 'could not be registered for external users in this tenant when assessed' }
+                "Microsoft Authenticator or another surviving method in this tenant, or MFA trusted from their home tenant in cross-tenant access settings if their organization uses Microsoft Entra (this is an external user: a passkey $passkeyState, https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues)"
+            }
             # Two different instructions, because the run may already have answered the
             # question this band exists to raise. Sending somebody to a portal to confirm
             # something the tool confirmed is how a checked tenant still costs an afternoon.
             if ($PerUserMfaState -eq 'disabled') {
-                return "No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm a phishing-resistant method is registered, then remove $methods."
+                return "No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm $confirmMethod, then remove $methods."
             }
             # Three different reasons the state is unknown, and they need different
             # instructions. Telling somebody to drop a switch they did not set sends them
             # to re-run a command that will fail exactly the same way, and buries the real
             # cause -- Graph refused the read for this specific user.
-            $checkStep = "Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, remove $methods once a phishing-resistant method is confirmed."
+            $checkStep = "Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, confirm $confirmMethod, then remove $methods."
             if ($PerUserMfaState -eq $script:PerUserMfaUnreadable) {
                 return "$checkStep This run tried to read that state and Graph would not answer for this user, so it has to be confirmed by hand rather than re-run."
             }
@@ -1903,6 +2178,124 @@ function Get-MfaEnforcementStatement {
     }
 }
 
+function Get-RetirementWording {
+    # Every sentence outside the ticket bodies that names the 2027-02-01 retirement, in
+    # the tense the run's date calls for. Written once in the future tense, these went on
+    # warning about a date already gone by on every run after it: "lose their sign-in on
+    # 2027-02-01" printed in March tells the operator something is still avoidable when it
+    # is happening. One function so the console and the report cannot disagree about which
+    # side of the date the run is on, and so both tenses have a test.
+    #
+    # After the date: Microsoft Learn says a user whose only MFA method is a phone can no
+    # longer satisfy MFA and meets a mandatory registration prompt
+    # (docs/Microsoft-Migration-Background.md). A tenant running its own telephony provider
+    # still delivers SMS and voice, so nothing here says the phone stopped working outright.
+    #
+    # "Stopped at sign-in", never "locked out": Microsoft's FAQ answers "Are customers going
+    # to get locked out of their accounts on the retirement date?" with "No" -- the user
+    # meets a passkey registration prompt they cannot skip and gets in by completing it
+    # (https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq).
+    # A client who has read that page will read "locked out" as an overstatement. The same
+    # page is the source for the retirement tile: a tenant avoids the prompt only if a
+    # telephony provider is configured AND its users are migrated before the date, so the
+    # tile names both rather than calling configuration alone a deadline.
+    param(
+        # The run's time. A UTC instant is read on the operator's calendar, as the output
+        # file is dated.
+        [Parameter(Mandatory)][datetime]$Now
+    )
+
+    $day = if ($Now.Kind -eq [System.DateTimeKind]::Utc) { $Now.ToLocalTime().Date } else { $Now.Date }
+    $passed = $day -ge [datetime]'2027-02-01'
+
+    # The later date has its own tense: between February and July a run is past one date
+    # and before the other, and each sentence follows the date it names. Same FAQ: active
+    # Global Administrators and external users have until 2027-07-01; an internal guest, or
+    # a Global Administrator who is PIM-eligible but has not activated, does not.
+    #
+    # External users are a separate group from the stopped count, not a part of it.
+    # Microsoft does not support passkey registration for external users in the resource
+    # tenant (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues)
+    # and plans to add it (the FAQ above), so "stopped until they register a passkey"
+    # describes something they cannot do here today. The sentences name no planned date:
+    # tickets stay open and CSVs are reread long after a run, and a forecast quarter reads
+    # as stale the day it ends. They point at the known-issues page, which is what changes. Learn does not say what the blocking
+    # prompt does for a user who cannot register one, and nothing below claims to. What
+    # does work today: another surviving method registered in this tenant, or, for a guest
+    # from a Microsoft Entra organization, trusting MFA from their home tenant in
+    # cross-tenant access settings
+    # (https://learn.microsoft.com/entra/external-id/cross-tenant-access-settings-b2b-collaboration#to-change-inbound-trust-settings-for-mfa-and-device-claims).
+    $laterPassed = $day -ge [datetime]'2027-07-01'
+    $later = if ($laterPassed) {
+        [ordered]@{
+            LaterPassed       = $true
+            LaterBlockedLine  = 'are active Global Administrators, whose later date of 2027-07-01 has also passed: they are stopped at sign-in now, and a phone is their only method that satisfies MFA.'
+            LaterTimelineLine = '2027-07-01  Later date for active Global Administrators and external users - in effect.'
+            LaterTile         = 'The later date for active Global Administrators and external users has passed too. A Global Administrator who was only PIM-eligible, and an internal guest, were on 1 February. External users could not register a passkey in this tenant when assessed.'
+            ExternalLine      = 'are external users whose only MFA method here is a phone, and their date of 2027-07-01 has passed. They could not register a passkey in this tenant when assessed, and Microsoft does not document what its prompt does for them. Have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings.'
+            ExternalNextStep  = 'External user: a passkey could not be registered for external users in this tenant when assessed (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues), and their date of 2027-07-01 has passed. Have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
+            ExternalSummary   = 'are external users whose only MFA method here is a phone. Their date, 1 July 2027, has passed. They are counted apart from the users above because they could not register a passkey in this tenant when assessed; they need another surviving method here, or MFA trusted from their home organization.'
+            ExternalPrivilegedNextStep = 'Privileged external user: a passkey could not be registered for external users in this tenant when assessed (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues). They already hold a method in this tenant that survives the retirement: confirm it with a real sign-in, then remove the phone. If their organization uses Microsoft Entra, you can also trust MFA from their home tenant in cross-tenant access settings. Confirm with whoever owns the role that this external account still needs it.'
+            ExternalOtherNextStep = 'External user: a passkey could not be registered for external users in this tenant when assessed (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues). Leave them out of the passkey registration campaign (its lists already do). Confirm they hold Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove any phone method only once that is confirmed with a real sign-in.'
+        }
+    }
+    else {
+        [ordered]@{
+            LaterPassed       = $false
+            LaterBlockedLine  = 'are active Global Administrators, so Microsoft gives them until 2027-07-01: from then they are stopped at sign-in until they register a passkey.'
+            LaterTimelineLine = '2027-07-01  Later date for active Global Administrators and external users.'
+            LaterTile         = 'Active Global Administrators and external users keep Microsoft-provided SMS and voice until this date. A Global Administrator who is only PIM-eligible, and an internal guest, stay on 1 February. External users cannot register a passkey in this tenant yet, so they need another method before it.'
+            ExternalLine      = 'are external users whose only MFA method here is a phone. Microsoft gives them until 2027-07-01, but they cannot register a passkey in this tenant yet. Before then, have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings.'
+            ExternalNextStep  = 'External user: a passkey cannot be registered for external users in this tenant yet; Microsoft plans to add support, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
+            ExternalSummary   = 'are external users whose only MFA method here is a phone. Their date is 1 July 2027. They are counted apart from the users above because they cannot register a passkey in this tenant yet; before that date they need another surviving method here, or MFA trusted from their home organization.'
+            ExternalPrivilegedNextStep = 'Privileged external user: a passkey cannot be registered for external users in this tenant yet, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. They already hold a method in this tenant that survives the retirement: confirm it with a real sign-in, then remove the phone. If their organization uses Microsoft Entra, you can also trust MFA from their home tenant in cross-tenant access settings. Confirm with whoever owns the role that this external account still needs it.'
+            ExternalOtherNextStep = 'External user: a passkey cannot be registered for external users in this tenant yet, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Leave them out of the passkey registration campaign (its lists already do). Confirm they hold Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove any phone method only once that is confirmed with a real sign-in.'
+        }
+    }
+
+    if ($passed) {
+        $wording = [ordered]@{
+            Passed            = $true
+            BlockedLine       = 'are stopped at sign-in now: Microsoft-provided SMS and voice were retired on 2027-02-01, and a phone is their only method that satisfies MFA.'
+            NobodyBlockedLine = 'Nobody is stopped at sign-in by the 2027-02-01 retirement: no user holds a phone as their only method that satisfies MFA.'
+            DefaultPromptLine = 'Microsoft-provided SMS and voice were retired on 2027-02-01, so unless this tenant runs its own telephony provider that default prompt no longer arrives. Have them set a different default in Security Info.'
+            SsprLine          = 'The retirement covers SSPR too: since 2027-02-01 a user whose only reset method is a phone has no self-service reset.'
+            StrengthLine      = 'Any CA policy using these has locked its users out since 2027-02-01.'
+            TimelineLine      = '2027-02-01  SMS and voice retired - in effect. No opt-out.'
+            SummaryStopped    = 'These accounts have been stopped since 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in.'
+            SummaryUrgency    = 'Driving this number to zero is no longer prevention but recovery: each of these users is held at a registration prompt they cannot skip until they complete it.'
+            SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in by the retirement that took effect on 1 February 2027. The population below still needs migrating.'
+            StoppedHeading    = 'Stopped at sign-in since 1 February 2027'
+            DefaultPromptNote = 'not stopped at sign-in, but unless this tenant runs its own telephony provider that default prompt stopped arriving on 2027-02-01; have them change it'
+            HeadlineStopped   = 'Since the retirement, at their next sign-in they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero.'
+            HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in by the retirement. The migration below still needs doing.'
+            RetirementTile    = 'Microsoft-provided SMS and voice delivery was retired. No opt-out. Only a tenant that had configured a telephony provider, and moved its users to it, kept SMS and voice.'
+        }
+        foreach ($key in $later.Keys) { $wording[$key] = $later[$key] }
+        return [PSCustomObject]$wording
+    }
+
+    $wording = [ordered]@{
+        Passed            = $false
+        BlockedLine       = 'are stopped at sign-in from 2027-02-01 until they register a passkey. A phone is their only method that satisfies MFA.'
+        NobodyBlockedLine = 'Nobody is stopped at sign-in on 2027-02-01: no user holds a phone as their only method that satisfies MFA.'
+        DefaultPromptLine = 'Have them set a different default in Security Info before 2027-02-01, or expect a confused support call that day.'
+        SsprLine          = 'The retirement covers SSPR too: a user whose only reset method is a phone loses self-service reset on 2027-02-01.'
+        StrengthLine      = 'Any CA policy using these locks its users out on 2027-02-01.'
+        TimelineLine      = '2027-02-01  SMS and voice retired. No opt-out.'
+        SummaryStopped    = 'These are the accounts that stop working on 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in.'
+        SummaryUrgency    = 'Driving this number to zero before the date is the whole job; the other counts describe how much campaign work stands between here and that.'
+        SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in on 1 February 2027. The population below still needs migrating, but nobody is stopped at sign-in by it.'
+        StoppedHeading    = 'Stopped at sign-in on 1 February 2027'
+        DefaultPromptNote = 'not stopped at sign-in, but the prompt they see today disappears on 2027-02-01 unless they change their default first'
+        HeadlineStopped   = 'At their next sign-in after the retirement they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero before the date.'
+        HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in on the retirement date. The migration below still needs doing, but nobody is stopped at sign-in by it.'
+        RetirementTile    = 'Microsoft-provided SMS and voice delivery is retired. No opt-out. To keep SMS and voice past it, a telephony provider must be configured and users moved to it before this date.'
+    }
+    foreach ($key in $later.Keys) { $wording[$key] = $later[$key] }
+    return [PSCustomObject]$wording
+}
+
 function Get-ExecutiveSummary {
     # Prose, generated from the same numbers as the cards. A client report that only
     # shows counts makes the reader do the interpretation, and the interpretation is the
@@ -1914,8 +2307,14 @@ function Get-ExecutiveSummary {
         # summary, because InSmsPolicyScope and InVoicePolicyScope overlap: a user
         # targeted by both methods appears in both counts, and adding them together
         # reports more users in scope than the tenant has.
-        [Parameter(Mandatory)][int]$InScopeCount
+        [Parameter(Mandatory)][int]$InScopeCount,
+
+        # The assessment time, which decides the tense of every sentence about the
+        # retirement. New-HtmlReport passes the time it measures its countdowns from.
+        [datetime]$Now = (Get-Date)
     )
+
+    $wording = Get-RetirementWording -Now $Now
 
     $asInt = {
         param($value)
@@ -1970,15 +2369,29 @@ function Get-ExecutiveSummary {
     $stoppedAdmins = & $asInt (Get-PropertyValue $Summary 'BlockedAdminsAtRetirement')
 
     if ($stopped -gt 0) {
-        $sentence = "Of those, $stopped hold a phone number as their only method that satisfies MFA. These are the accounts that stop working on 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in."
+        $sentence = "Of those, $stopped hold a phone number as their only method that satisfies MFA. $($wording.SummaryStopped)"
         if ($stoppedAdmins -gt 0) {
             $sentence += " $stoppedAdmins of them are privileged."
         }
+        # Only when the split was determined: blank means unknown, never none.
+        $stoppedLater = [string](Get-PropertyValue $Summary 'BlockedFromJul1')
+        if ($stoppedLater -ne '' -and [int]$stoppedLater -gt 0) {
+            $verb = if ($wording.LaterPassed) { 'was' } else { 'is' }
+            $sentence += " $stoppedLater of them $(if ([int]$stoppedLater -eq 1) { 'is an active Global Administrator' } else { 'are active Global Administrators' }), for whom Microsoft's date $verb 1 July 2027 rather than 1 February."
+        }
         $paragraphs.Add($sentence)
-        $paragraphs.Add('Anyone who cannot complete that registration at the moment they are stopped -- no compatible device to hand, signing in from a shared terminal, or on the phone to the help desk from an airport -- is unable to work until they can. Driving this number to zero before the date is the whole job; the other counts describe how much campaign work stands between here and that.')
+        $paragraphs.Add("Anyone who cannot complete that registration at the moment they are stopped -- no compatible device to hand, signing in from a shared terminal, or on the phone to the help desk from an airport -- is unable to work until they can. $($wording.SummaryUrgency)")
     }
     elseif ($candidates -gt 0) {
-        $paragraphs.Add('No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in on 1 February 2027. The population below still needs migrating, but the immediate lockout risk is clear.')
+        $paragraphs.Add($wording.SummaryNobody)
+    }
+
+    # A separate group, never folded into the count above: they cannot do what that count's
+    # instruction asks of them. Absent from summaries that predate the field, which then
+    # say nothing rather than claim none.
+    $externalPhoneOnly = & $asInt (Get-PropertyValue $Summary 'ExternalPhoneOnly')
+    if ($externalPhoneOnly -gt 0) {
+        $paragraphs.Add("Separately, $externalPhoneOnly $(if ($externalPhoneOnly -eq 1) { $wording.ExternalSummary -replace '^are external users', 'is an external user' } else { $wording.ExternalSummary })")
     }
 
     if ($critical -gt 0) {
@@ -2013,7 +2426,11 @@ function New-HtmlReport {
         # helpers are lifted into tests and into examples/New-ExampleOutput.ps1, where an
         # ambient read is a variable nobody can see being consulted -- and static analysis
         # flags it as dead in the caller, which is how it reached CI twice.
-        [switch]$SkipAclHardening
+        [switch]$SkipAclHardening,
+
+        # Used only for a summary that carries no AssessmentTimeUtc (one from an older
+        # export); the assessment's own time always wins when it is there.
+        [datetime]$Now = (Get-Date)
     )
 
     # An absent field on a summary from an older export must render as "not available",
@@ -2030,16 +2447,19 @@ function New-HtmlReport {
     # published sample produces no diff and nobody learns to skip regenerating it.
     $now = if ($Summary.PSObject.Properties['AssessmentTimeUtc'] -and $Summary.AssessmentTimeUtc) {
         ([datetime]$Summary.AssessmentTimeUtc).ToLocalTime()
-    } else { Get-Date }
+    } else { $Now }
+    $wording = Get-RetirementWording -Now $now
 
     $autoEnableDate = [datetime]'2026-09-01'
     $retirementDate = [datetime]'2027-02-01'
+    $laterRetirementDate = [datetime]'2027-07-01'
     $providerDate = [datetime]'2026-10-30'
     # Whole calendar days from the run's local date. Casting the fractional TotalDays to
     # [int] rounded it, so the same day read 53 in the morning and 52 in the afternoon,
     # and disagreed with the narrative drafted from the same summary.
     $daysToAutoEnable = [math]::Max(0, ($autoEnableDate - $now.Date).Days)
     $daysToRetirement = [math]::Max(0, ($retirementDate - $now.Date).Days)
+    $daysToLaterRetirement = [math]::Max(0, ($laterRetirementDate - $now.Date).Days)
     $dayWord = { param([int]$Count) if ($Count -eq 1) { '1 day' } else { "$Count days" } }
 
     # A clamped countdown reads '0 days' forever once the date is behind us, next to a
@@ -2051,6 +2471,7 @@ function New-HtmlReport {
     $retirementPassed = $now -ge $retirementDate
     $autoEnableCount = if ($autoEnablePassed) { 'In effect' } else { & $dayWord $daysToAutoEnable }
     $retirementCount = if ($retirementPassed) { 'Passed' } else { & $dayWord $daysToRetirement }
+    $laterRetirementCount = if ($now -ge $laterRetirementDate) { 'Passed' } else { & $dayWord $daysToLaterRetirement }
     $autoEnableText = if ($autoEnablePassed) {
         'users in SMS or voice scope have been auto-enabled for passkeys and are nudged to register at MFA sign-in. Anyone still listed below was not moved before the date.'
     } else {
@@ -2074,6 +2495,30 @@ function New-HtmlReport {
     $candidates = & $asInt $Summary.MigrationCandidates
     $blockedAtRetirement = & $asInt (Get-PropertyValue $Summary 'BlockedAtRetirement')
 
+    # The split by date. Read raw rather than through $asInt, because an empty value means
+    # the Global Administrator read was incomplete or the summary predates the field, and
+    # neither may be printed as a zero.
+    $blockedFeb = [string](Get-PropertyValue $Summary 'BlockedFromFeb1')
+    $blockedJul = [string](Get-PropertyValue $Summary 'BlockedFromJul1')
+    $splitHtml = ''
+    if ($blockedAtRetirement -gt 0) {
+        if ($blockedFeb -ne '' -and $blockedJul -ne '') {
+            $splitHtml = "<div class=`"note`">By date: <strong>$(ConvertTo-SafeHtml $blockedFeb)</strong> on 1 February 2027, and <strong>$(ConvertTo-SafeHtml $blockedJul)</strong> on 1 July 2027, the later date for active Global Administrators. The per-user RetirementDate column says which date applies to whom.</div>"
+        }
+        elseif ([string](Get-PropertyValue $Summary 'GlobalAdminDateComplete') -eq 'False') {
+            $splitHtml = '<div class="note">Which of these users are active Global Administrators, who have until 1 July 2027, could not be determined on this run, so every internal user is shown on 1 February 2027.</div>'
+        }
+    }
+
+    # External users whose only MFA method is a phone: shown under the headline but outside
+    # its number, because the headline's instruction is to register a passkey and they
+    # cannot do that in this tenant yet. Blank for a summary that predates the field.
+    $externalPhoneOnly = & $asInt (Get-PropertyValue $Summary 'ExternalPhoneOnly')
+    $externalHtml = if ($externalPhoneOnly -gt 0) {
+        $externalText = if ($externalPhoneOnly -eq 1) { $wording.ExternalLine -replace '^are external users', 'is an external user' } else { $wording.ExternalLine }
+        "<div class=`"note`"><strong>$externalPhoneOnly</strong> $(ConvertTo-SafeHtml $externalText) They are not in the number above; the ExternalUser column marks them.</div>"
+    } else { '' }
+
     # Only actionable rows go in the tables. Low and Informational are in the CSV; putting
     # them here would bury the ten accounts that actually matter under four hundred that don't.
     $actionable = @($Rows | Where-Object { $_.Risk -in @('Critical', 'High', 'Moderate') })
@@ -2086,7 +2531,7 @@ function New-HtmlReport {
     # quietly depressed by users the operator had asked the report to ignore.
     $inScopeCount = @($Rows | Where-Object { ($_.InSmsPolicyScope -or $_.InVoicePolicyScope) -and $_.Risk -ne 'Excluded' }).Count
 
-    $summaryParagraphs = Get-ExecutiveSummary -Summary $Summary -InScopeCount $inScopeCount
+    $summaryParagraphs = Get-ExecutiveSummary -Summary $Summary -InScopeCount $inScopeCount -Now $now
     $summaryHtml = ($summaryParagraphs | ForEach-Object { "<p>$(ConvertTo-SafeHtml $_)</p>" }) -join "`n"
 
     # Proportional bar across the four bands. Pure CSS widths computed here, because the
@@ -2141,6 +2586,7 @@ function New-HtmlReport {
                     -HasPhoneMethodRegistered ([bool]$row.PhoneMethodsRegistered) `
                     -UserType ([string]$row.UserType) `
                     -PhoneMethodsRegistered ([string]$row.PhoneMethodsRegistered) `
+                    -ExternalUser:(Test-RowFlag (Get-PropertyValue $row 'ExternalUser')) `
                     -Now $now
             }
 
@@ -2414,20 +2860,23 @@ $summaryHtml
 
 <div class="clock">
 <div><div class="d">$autoEnableCount</div><div class="t"><strong>1 September 2026</strong> &mdash; $autoEnableText</div></div>
-<div><div class="d">$retirementCount</div><div class="t"><strong>1 February 2027</strong> &mdash; Microsoft-provided SMS and voice delivery is retired. No opt-out. Also the deadline to have a customer-managed telecom provider configured.</div></div>
+<div><div class="d">$retirementCount</div><div class="t"><strong>1 February 2027</strong> &mdash; $($wording.RetirementTile)</div></div>
+<div><div class="d">$laterRetirementCount</div><div class="t"><strong>1 July 2027</strong> &mdash; $($wording.LaterTile)</div></div>
 </div>
 
-<h2>Stopped at sign-in on 1 February 2027</h2>
+<h2>$($wording.StoppedHeading)</h2>
 <div class="headline $(if ($blockedAtRetirement -gt 0) { 'bad' } else { 'good' })">
 <div class="hn">$blockedAtRetirement</div>
 <div class="ht">
 $(if ($blockedAtRetirement -gt 0) {
-"user$(if ($blockedAtRetirement -ne 1) { 's' }) hold a phone number as their only method that satisfies MFA. At their next sign-in after the retirement they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero before the date."
+"user$(if ($blockedAtRetirement -ne 1) { 's' }) hold a phone number as their only method that satisfies MFA. $($wording.HeadlineStopped)"
 } else {
-'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in on the retirement date. The migration below still needs doing, but the immediate lockout risk is clear.'
+$wording.HeadlineNobody
 })
 </div>
 </div>
+$splitHtml
+$externalHtml
 
 <h2>Exposure</h2>
 <div class="bar">$barSegments</div>
@@ -2448,6 +2897,8 @@ $(if ($blockedAtRetirement -gt 0) {
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (Get-PropertyValue $Summary 'UsersWithPasskey'))</div><div class="l">Hold a passkey</div></div>
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersWithoutPasskey')))</div><div class="l">No passkey</div></div>
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersMissingFromReport')))</div><div class="l">Unknown status</div></div>
+<div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersWithSurvivingMfa')))</div><div class="l">MFA beyond SMS/voice</div></div>
+<div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersWithoutSurvivingMfa')))</div><div class="l">No MFA beyond SMS/voice</div></div>
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'CampaignCandidates')))</div><div class="l">SMS/voice, no passkey</div></div>
 </div>
 <p class="note">These are registration figures, not usage or policy-eligibility figures. A registered passkey is not evidence that it has been used or that the user is inside the passkey policy's scope, and &quot;no passkey&quot; is not the same as being locked out on 2027-02-01 &mdash; see the per-user rows for what else each user holds. &quot;SMS/voice, no passkey&quot; is a subset of &quot;No passkey&quot;, not the whole of it.$(
@@ -2460,7 +2911,13 @@ $(if ($blockedAtRetirement -gt 0) {
         ' <strong>Privileged-account discovery did not complete on this run, so no targeting list was produced.</strong> ' + (ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'PrivilegeDiscoveryGaps')))
     }
     else {
-        " The tenant-wide figures above include privileged accounts. The targeting exports exclude them: $(ConvertTo-SafeHtml ([string]$omitted)) held back from the no-passkey list and $(ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'CampaignPrivilegedOmitted')))" + ' from the SMS/voice campaign list, to be worked by hand rather than in a bulk campaign. Omitted does not mean lower risk.'
+        " The tenant-wide figures above include privileged accounts. The targeting exports exclude them: $(ConvertTo-SafeHtml ([string]$omitted)) held back from the no-passkey list and $(ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'CampaignPrivilegedOmitted')))" + ' from the SMS/voice campaign list, to be worked by hand rather than in a bulk campaign. Omitted does not mean lower risk.' + $(
+            # Absent from a summary older than the external hold-back, when external users
+            # were still on the lists: say nothing rather than claim none were held out.
+            $externalOmitted = Get-PropertyValue $Summary 'NoPasskeyExternalOmitted'
+            if ($null -ne $externalOmitted -and [int]$externalOmitted -gt 0) {
+                " External users are held out as well, because they cannot register a passkey in this tenant: $(ConvertTo-SafeHtml ([string]$externalOmitted)) from the no-passkey list and $(ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'CampaignExternalOmitted'))) from the SMS/voice campaign list."
+            })
     })</p>
 
 <h2>Tenant configuration</h2>
@@ -2493,7 +2950,7 @@ $(
 <dt>Users in voice scope</dt><dd>$(ConvertTo-SafeHtml $Summary.InVoicePolicyScope)</dd>
 <dt>Oldest report row</dt><dd>$(ConvertTo-SafeHtml $Summary.OldestReportRowUtc) &mdash; the registration report lags live directory state, so this is the age of the evidence</dd>
 <dt>Users missing from report</dt><dd>$(ConvertTo-SafeHtml $Summary.UsersMissingFromReport)</dd>
-<dt>Still default to SMS/voice at sign-in</dt><dd>$(ConvertTo-SafeHtml $Summary.UsersDefaultingToPhonePrompt) &mdash; not locked out, but the prompt they see today disappears on 2027-02-01 unless they change their default first</dd>
+<dt>Still default to SMS/voice at sign-in</dt><dd>$(ConvertTo-SafeHtml $Summary.UsersDefaultingToPhonePrompt) &mdash; $($wording.DefaultPromptNote)</dd>
 </dl>
 
 <h2>Actionable findings ($($actionable.Count))</h2>
@@ -2672,6 +3129,12 @@ function Get-ActionListEntry {
     $inScope = (Test-RowFlag (Get-PropertyValue $Row 'InSmsPolicyScope')) -or
         (Test-RowFlag (Get-PropertyValue $Row 'InVoicePolicyScope'))
     $hasPhone = -not [string]::IsNullOrWhiteSpace([string](Get-PropertyValue $Row 'PhoneMethodsRegistered'))
+    # The separate external group: a phone is their only method too, so they rank with the
+    # stopped users, but the instruction cannot be "register a passkey". A row from an
+    # export that predates the column reads as internal.
+    $external = Test-RowFlag (Get-PropertyValue $Row 'ExternalUser')
+    $deadline = [string](Get-PropertyValue $Row 'RetirementDate')
+    if (-not $deadline) { $deadline = '2027-02-01' }
 
     # Lockouts outrank everything, including staleness: a dormant account that would stop
     # working is still worked first, with the leaver check folded into its instruction.
@@ -2679,8 +3142,21 @@ function Get-ActionListEntry {
     $rank = if ($blocked) { 1 } elseif ($admin) { 2 } elseif ($stale) { 4 } else { 3 }
     $priority = @{ 1 = '1 - Lockout'; 2 = '2 - Admin'; 3 = '3 - Migrate'; 4 = '4 - Likely leaver' }[$rank]
 
-    $problem = if ($blocked) {
-        'A phone is the only MFA that still works after 2027-02-01' + $(if ($admin) { ' - and this is an admin' } else { '' })
+    $problem = if ($blocked -and $external) {
+        "External user: a phone is their only MFA here, it stops working after $deadline, and a passkey cannot be registered in this tenant yet"
+    }
+    elseif ($blocked) {
+        "A phone is the only MFA that still works after $deadline" + $(if ($admin) { ' - and this is an admin' } else { '' })
+    }
+    # External users who are not phone-only: the passkey fixes below (a FIDO2 key for an
+    # admin, the registration campaign for the rest) are ones they cannot follow in this
+    # tenant, and the campaign lists already leave them out.
+    elseif ($external) {
+        $what = if ($admin) { 'admin without a phishing-resistant method' }
+            elseif ($legacy) { "user on legacy per-user MFA ($legacyState)" }
+            elseif ($inScope) { 'user in SMS/voice policy scope' }
+            else { 'user with a phone registered outside every policy scope' }
+        "External ${what}; a passkey cannot be registered for them in this tenant yet"
     }
     elseif ($admin) {
         'Admin without a phishing-resistant method' + $(if ($legacy) { " (legacy MFA $legacyState)" } else { '' })
@@ -2693,6 +3169,19 @@ function Get-ActionListEntry {
     $doThis = if ($rank -eq 4) {
         if ($isGuest) { 'Confirm this guest still needs access; remove the guest instead of migrating them.' }
         else { 'Check the leaver process first. If they are gone, disable and deprovision instead of migrating.' }
+    }
+    elseif ($blocked -and $external) {
+        $step = 'Have them register Microsoft Authenticator or another surviving method in this tenant, or trust MFA from their home tenant in cross-tenant access settings if it uses Microsoft Entra. Remove the phone once that works.'
+        if ($stale) { $step = "Dormant - confirm this external user still needs access first. Then: $step" }
+        $step
+    }
+    elseif ($external) {
+        $step = 'A passkey cannot be registered for external users in this tenant yet, so keep them out of the passkey campaign. Confirm they hold Microsoft Authenticator or another surviving method here, or trust MFA from their home tenant in cross-tenant access settings if it uses Microsoft Entra.'
+        if ($legacy) { $step = "Convert off legacy per-user MFA ($legacyState) first. $step" }
+        if ($admin) { $step += " Confirm with the role's owner that this external account still needs it." }
+        if ($hasPhone) { $step += ' Remove the phone once that works.' }
+        if ($stale) { $step = "Dormant - confirm this external user still needs access first. Then: $step" }
+        $step
     }
     elseif ($blocked) {
         $step = 'Issue a Temporary Access Pass, have them register a passkey or Authenticator, verify it works, then remove the phone.'
@@ -2814,10 +3303,11 @@ function Get-NoPasskeyCandidate {
     # out": OtherSurvivingMfaMethods exists so a reviewer can tell the two apart, and a
     # user on Microsoft Authenticator is safe on the date and still needs a passkey.
     #
-    # Privileged users are returned rather than dropped, carrying their PrivilegeSource.
-    # The caller splits kept from omitted, which makes kept + omitted = qualifying by
-    # construction, and means the omitted count can only ever contain users who would
-    # otherwise have been on that file. A user held back for any other reason -- a passkey
+    # Privileged and external users are returned rather than dropped, carrying their
+    # PrivilegeSource and ExternalUser tags. The caller splits kept from omitted with
+    # Split-NoPasskeyCandidate, which makes kept + omitted = qualifying by construction, and
+    # means each omitted count can only ever contain users who would otherwise have been on
+    # that file. A user held back for any other reason -- a passkey
     # registered, no phone method, no registration row, excluded by pattern -- never enters
     # this set at all and so cannot inflate it.
     param(
@@ -2918,6 +3408,15 @@ function Get-NoPasskeyCandidate {
         elseif ($flaggedAdmin) { 'Admin per registration report' }
         else { '' }
 
+        # External users cannot register a passkey in this tenant: "isn't supported for
+        # external users in the resource tenant"
+        # (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues).
+        # A campaign group is a list of people asked to do exactly that, so they are tagged to
+        # be held out. Read as text as well as a bool, like IsAdmin above; a row from an export
+        # older than the column reads as not external, which keeps it on the list it was on.
+        $externalFlag = Get-PropertyValue $row 'ExternalUser'
+        $isExternal = ($externalFlag -eq $true) -or ([string]$externalFlag -eq 'True')
+
         [PSCustomObject][ordered]@{
             TenantId                 = $TenantId
             Risk                     = [string](Get-PropertyValue $row 'Risk')
@@ -2930,9 +3429,10 @@ function Get-NoPasskeyCandidate {
             # Last, like the assessment CSV: a join key, not something anybody reads, and
             # the tie-breaker that makes the sort below total.
             UserId                   = $userId
-            # Not a published column. The caller splits on it and then drops it, so the
+            # Not published columns. The caller splits on them and then drops them, so the
             # files stay the width a reviewer can read.
             PrivilegeSource          = $privilegeSource
+            ExternalUser             = $isExternal
         }
     }
 
@@ -2945,6 +3445,24 @@ function Get-NoPasskeyCandidate {
         @{ Expression = { if ($order.Contains([string]$_.Risk)) { $order[[string]$_.Risk] } else { 99 } }; Ascending = $true }, `
         @{ Expression = 'UserPrincipalName'; Ascending = $true }, `
         @{ Expression = 'UserId'; Ascending = $true })
+}
+
+function Split-NoPasskeyCandidate {
+    # One evaluated collection from Get-NoPasskeyCandidate, cut three ways: kept on the file,
+    # held back as privileged, held back as external. Every candidate lands in exactly one,
+    # so kept + privileged + external = qualifying by construction.
+    #
+    # Privileged wins over external. A privileged external user is counted as privileged
+    # only: privileged accounts are the hand-worked track, PrivilegeSource says why on the
+    # row, and counting one person in both buckets would make the omitted counts sum past
+    # the users they were taken from.
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Candidates)
+
+    [PSCustomObject]@{
+        Kept              = @($Candidates | Where-Object { -not $_.PrivilegeSource -and -not $_.ExternalUser })
+        PrivilegedOmitted = @($Candidates | Where-Object { $_.PrivilegeSource })
+        ExternalOmitted   = @($Candidates | Where-Object { -not $_.PrivilegeSource -and $_.ExternalUser })
+    }
 }
 
 # The published column order for both no-passkey files, named once. Export-AssessmentCsv
@@ -2961,9 +3479,9 @@ $script:NoPasskeyCandidateColumns = @(
 # a file holding only a byte-order mark, which opens as a blank sheet and reads as a failed
 # run. tests/Samples.Tests.ps1 holds both lists to the published samples.
 $script:AssessmentColumns = @(
-    'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'DisplayName', 'UserPrincipalName',
+    'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'ExternalUser', 'DisplayName', 'UserPrincipalName',
     'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
-    'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
+    'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'SurvivingMfaMethods', 'PasskeyMethods',
     'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
 )
 $script:ActionListColumns = @('Priority', 'User', 'SignIn', 'LastSignIn', 'Has', 'Problem', 'DoThis')
@@ -2980,7 +3498,8 @@ function Get-TicketNextStep {
     return Get-RemediationStep -Risk ([string]$Row.Risk) `
         -HasPhoneMethodRegistered ([bool]$Row.PhoneMethodsRegistered) `
         -UserType ([string]$Row.UserType) `
-        -PhoneMethodsRegistered ([string]$Row.PhoneMethodsRegistered)
+        -PhoneMethodsRegistered ([string]$Row.PhoneMethodsRegistered) `
+        -ExternalUser:(Test-RowFlag (Get-PropertyValue $Row 'ExternalUser'))
 }
 
 function Get-TicketHistory {
@@ -3085,16 +3604,28 @@ function New-TicketExport {
         [AllowEmptyCollection()][hashtable]$History = @{},
 
         # Forwarded to Export-AssessmentCsv, which writes the ticket file.
-        [switch]$SkipAclHardening
+        [switch]$SkipAclHardening,
+
+        # The moment the tickets are written for. The caller passes the assessment's start
+        # time, so the due dates and wording describe the run rather than whenever this
+        # function happens to execute, and the published sample does not change on its own
+        # when a deadline passes.
+        [datetime]$Now = (Get-Date)
     )
 
-    $today = Get-Date
+    # The operator's calendar day, as the output file is named.
+    $today = if ($Now.Kind -eq [System.DateTimeKind]::Utc) { $Now.ToLocalTime().Date } else { $Now.Date }
     $autoEnable = [datetime]'2026-09-01'
     $retirement = [datetime]'2027-02-01'
+    $retirementPassed = $today -ge $retirement
 
     # Work to the next deadline that has not passed. Before September the pressure is the
-    # nudge and the chance to avoid it; after it, the pressure is the hard cutoff.
-    $primaryDeadline = if ($today -lt $autoEnable) { $autoEnable } else { $retirement }
+    # nudge and the chance to avoid it; after it, the pressure is the hard cutoff. After
+    # the cutoff there is no deadline left to work to: a ticket due on a date already gone
+    # by lands in the PSA overdue on arrival and looks like a missed SLA, so it is due on
+    # the day it is raised instead.
+    $primaryDeadline = if ($today -lt $autoEnable) { $autoEnable } elseif (-not $retirementPassed) { $retirement } else { $today }
+    $moderateDeadline = if ($retirementPassed) { $today } else { $retirement }
     $company = if ($Customer) { $Customer } else { 'Unassigned' }
 
     # Everyone in an actionable band, before history is applied. Used to report how many
@@ -3143,11 +3674,150 @@ function New-TicketExport {
         }
     }
 
+    # Microsoft Learn: once SMS and voice delivery is retired, a user whose only MFA method
+    # is a phone cannot satisfy MFA and meets a mandatory registration prompt
+    # (docs/Microsoft-Migration-Background.md). Before the date that is a warning; after
+    # it, a description of today.
+    #
+    # Per row, because the date is: Microsoft gives active Global Administrators and external
+    # users until 2027-07-01 (RetirementDate on the row). A row from an export that predates
+    # the column takes 2027-02-01, the earlier and so the safer date to work to.
+    $rowRetirement = {
+        param($row)
+        $value = [string](Get-PropertyValue $row 'RetirementDate')
+        if ($value -eq '2027-07-01') { [datetime]'2027-07-01' } else { $retirement }
+    }
+    $rowDeadline = {
+        param($row)
+        $date = & $rowRetirement $row
+        if ($today -lt $autoEnable) { $autoEnable } elseif ($today -lt $date) { $date } else { $today }
+    }
+    $criticalConsequenceFor = {
+        param($row)
+        $date = & $rowRetirement $row
+        $dateText = $date.ToString('yyyy-MM-dd')
+        if ($date -eq $retirement) {
+            if ($retirementPassed) {
+                "Microsoft-provided`nSMS and voice delivery was retired on 2027-02-01, with no opt-out. If a phone is this`naccount's only MFA method, it is stopped at sign-in now."
+            } else {
+                "When Microsoft-provided`nSMS and voice delivery is retired on 2027-02-01 this account cannot satisfy MFA and will`nbe blocked at sign-in with no opt-out."
+            }
+        }
+        elseif ($today -ge $date) {
+            "Microsoft-provided`nSMS and voice delivery was retired on 2027-02-01, with no opt-out, and the later date`nfor active Global Administrators and external users, $dateText, has passed too. If a phone`nis this account's only MFA method, it is stopped at sign-in now."
+        }
+        else {
+            "Microsoft-provided`nSMS and voice delivery $(if ($retirementPassed) { 'was' } else { 'is' }) retired on 2027-02-01, with no opt-out. As an active Global`nAdministrator or external user this account has until $dateText; from then, if a phone is`nstill its only MFA method, it is stopped at sign-in."
+        }
+    }
+    $stoppedPhrase = if ($retirementPassed) { 'have been stopped at sign-in since 2027-02-01' } else { 'are stopped at sign-in on 2027-02-01' }
+    $notStoppedPhrase = if ($retirementPassed) { 'None of these was stopped at sign-in by the 2027-02-01 retirement' } else { 'None of these is stopped at sign-in on 2027-02-01' }
+
+    # The separate external group gets its own ticket shape, in either band: the passkey
+    # instruction in the privileged and High tickets is one they cannot follow in this tenant
+    # yet (Get-RetirementWording has the sources). One builder, so the two bands cannot drift.
+    # A row that predates the ExternalUser column reads as internal.
+    $newExternalTicket = {
+        param($row)
+        $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
+        # A privileged external user keeps P1 and says why: the role is the reason the ticket
+        # outranks the rest, and whoever owns the role is the one to ask whether an account
+        # from another organization should still hold it. A blank PrivilegeSource with Risk
+        # Critical means the registration report's admin flag put the row there.
+        $privileged = $row.Risk -eq 'Critical'
+        $privilegeLine = ''
+        $privilegeAction = ''
+        if ($privileged) {
+            $source = [string](Get-PropertyValue $row 'PrivilegeSource')
+            if (-not $source) { $source = 'admin per registration report' }
+            $privilegeLine = "`nPrivileged access: $source"
+            $privilegeAction = "`n5. This account holds privileged access in this tenant. Contact the user directly rather than`n   relying on a self-service prompt, and confirm with whoever owns the role that this`n   external account still needs it."
+        }
+        # A privileged external user who holds a surviving method is not stopped, so the
+        # phone-only heading and "replacement method" actions would be wrong. Their Next step
+        # comes from the wording, never the row: a row exported before the row carried
+        # ExternalPrivilegedNextStep holds the privileged passkey instruction.
+        $phoneOnly = Test-RowFlag (Get-PropertyValue $row 'BlockedAtRetirement')
+        $heading = if ($phoneOnly) { 'EXTERNAL USER WITH ONLY A PHONE FOR MFA' }
+            elseif ($privileged) { 'PRIVILEGED EXTERNAL USER WITH A PHONE METHOD' }
+            else { 'EXTERNAL USER IN SMS/VOICE POLICY SCOPE' }
+        $nextStep = if ($phoneOnly) { Get-TicketNextStep -Row $row }
+            elseif ($privileged) { (Get-RetirementWording -Now $Now).ExternalPrivilegedNextStep }
+            else { (Get-RetirementWording -Now $Now).ExternalOtherNextStep }
+        $actions = if ($phoneOnly) {
+            @"
+1. Contact the user, or their organization's administrator, about a replacement method.
+2. Have them register Microsoft Authenticator or another surviving method in this tenant,
+   or, if their organization uses Microsoft Entra, trust MFA from their home tenant in
+   cross-tenant access settings for that organization.
+3. Confirm the replacement works with a real sign-in before removing the phone.
+"@
+        }
+        elseif (-not $privileged) {
+            # High band: in scope and not phone-only, which can mean a surviving method or,
+            # for a user with no phone, nothing registered at all. The steps hold for both.
+            @"
+1. Leave them out of the passkey registration campaign; its lists already do.
+2. Confirm they hold Microsoft Authenticator or another surviving method in this tenant
+   (see All registered methods), or, if their organization uses Microsoft Entra, trust MFA
+   from their home tenant in cross-tenant access settings for that organization.
+3. Remove any phone method only once that is confirmed with a real sign-in.
+"@
+        }
+        else {
+            @"
+1. Confirm with a real sign-in that the method they already hold in this tenant works
+   (see All registered methods), then remove the phone.
+2. If their organization uses Microsoft Entra, you can also trust MFA from their home
+   tenant in cross-tenant access settings for that organization.
+3. Leave the phone registered until that sign-in has succeeded.
+"@
+        }
+        $body = @"
+$heading
+
+User: $($row.DisplayName) <$($row.UserPrincipalName)>
+Object ID: $($row.UserId)
+User type: $($row.UserType)
+Registered phone methods: $methods
+All registered methods: $($row.AllMethodsRegistered)
+Date that applies: $(Get-PropertyValue $row 'RetirementDate')$privilegeLine
+
+Why this ticket exists
+$($row.Reason)
+
+Next step
+$nextStep
+
+Actions
+$($actions.TrimEnd())
+4. Do not ask them to register a passkey in this tenant until Microsoft's passkey
+   known-issues page no longer lists external users:
+   https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues$privilegeAction
+"@
+        # Their own date, never the 2026-09-01 nudge: the nudge asks for a passkey, which
+        # they cannot register here, so it is not a milestone for them.
+        $externalDate = & $rowRetirement $row
+        $externalDue = if ($today -lt $externalDate) { $externalDate } else { $today }
+        $label = if ($privileged) { 'privileged external user' } else { 'external user' }
+        New-Ticket -Priority $(if ($privileged) { 'P1 - Critical' } else { 'P2 - High' }) `
+            -Summary "MFA method migration ($label): $($row.DisplayName)" `
+            -Description $body -DueDate $externalDue -Category 'Identity / MFA migration' `
+            -ContactName $row.DisplayName -ContactEmail $row.UserPrincipalName `
+            -UserId $row.UserId -Risk $(if ($privileged) { 'Critical' } else { 'High' })
+    }
+
     # Critical: privileged accounts, individually, always. These are never batched.
+    # Every external one gets the external ticket, phone-only or not: the privileged
+    # ticket's FIDO2 step is one no external user can follow in this tenant.
     foreach ($row in $criticalRows) {
+        if (Test-RowFlag (Get-PropertyValue $row 'ExternalUser')) {
+            $tickets.Add((& $newExternalTicket $row))
+            continue
+        }
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
         $body = @"
-PRIVILEGED ACCOUNT AT RISK OF SIGN-IN LOCKOUT
+PRIVILEGED ACCOUNT AT RISK OF BEING STOPPED AT SIGN-IN
 
 User: $($row.DisplayName) <$($row.UserPrincipalName)>
 Object ID: $($row.UserId)
@@ -3157,9 +3827,7 @@ Passwordless capable: No
 
 Why this ticket exists
 This account holds a privileged role, is targeted by the Entra SMS/voice authentication
-methods policy, and has no phishing-resistant method registered. When Microsoft-provided
-SMS and voice delivery is retired on 2027-02-01 this account cannot satisfy MFA and will
-be blocked at sign-in with no opt-out.
+methods policy, and has no phishing-resistant method registered. $(& $criticalConsequenceFor $row)
 
 Next step
 $(Get-TicketNextStep -Row $row)
@@ -3179,7 +3847,7 @@ Do not remove the phone method first. That creates the lockout you are trying to
 "@
         $tickets.Add((New-Ticket -Priority 'P1 - Critical' `
             -Summary "Passkey migration (privileged): $($row.DisplayName)" `
-            -Description $body -DueDate $primaryDeadline -Category 'Identity / MFA migration' `
+            -Description $body -DueDate (& $rowDeadline $row) -Category 'Identity / MFA migration' `
             -ContactName $row.DisplayName -ContactEmail $row.UserPrincipalName `
             -UserId $row.UserId -Risk 'Critical'))
     }
@@ -3191,9 +3859,13 @@ Do not remove the phone method first. That creates the lockout you are trying to
 
     foreach ($row in $individualHigh) {
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
+        if (Test-RowFlag (Get-PropertyValue $row 'ExternalUser')) {
+            $tickets.Add((& $newExternalTicket $row))
+            continue
+        }
         $guestNote = if ($row.UserType -eq 'Guest') { "`n`nGuest account. Passkey support for B2B and internal guest users follows a separate Microsoft timeline. Confirm the user can register before promising a date." } else { '' }
         $body = @"
-USER AT RISK OF SIGN-IN LOCKOUT
+USER AT RISK OF BEING STOPPED AT SIGN-IN
 
 User: $($row.DisplayName) <$($row.UserPrincipalName)>
 Object ID: $($row.UserId)
@@ -3217,7 +3889,7 @@ Actions
 "@
         $tickets.Add((New-Ticket -Priority 'P2 - High' `
             -Summary "Passkey migration: $($row.DisplayName)" `
-            -Description $body -DueDate $primaryDeadline -Category 'Identity / MFA migration' `
+            -Description $body -DueDate (& $rowDeadline $row) -Category 'Identity / MFA migration' `
             -ContactName $row.DisplayName -ContactEmail $row.UserPrincipalName `
             -UserId $row.UserId -Risk 'High'))
     }
@@ -3226,10 +3898,24 @@ Actions
         $sample = ($batchedHigh | Select-Object -First 10 | ForEach-Object { "  - $($_.DisplayName) <$($_.UserPrincipalName)>" }) -join "`n"
         # Anyone stranded who overflowed into this ticket is named at the top of it, so a
         # lockout does not disappear into "run a campaign" because the tenant was large.
-        $batchedBlocked = @($batchedHigh | Where-Object { Test-RowFlag $_.BlockedAtRetirement })
+        # External users are named on their own line: they are not stopped on the date this
+        # sentence names, and cannot follow the passkey instruction it leads to.
+        $batchedBlocked = @($batchedHigh | Where-Object { (Test-RowFlag $_.BlockedAtRetirement) -and -not (Test-RowFlag (Get-PropertyValue $_ 'ExternalUser')) })
+        $batchedExternal = @($batchedHigh | Where-Object { (Test-RowFlag $_.BlockedAtRetirement) -and (Test-RowFlag (Get-PropertyValue $_ 'ExternalUser')) })
         $blockedLine = if ($batchedBlocked.Count -gt 0) {
-            "Of these, $($batchedBlocked.Count) hold a phone as their ONLY method that satisfies MFA and are stopped at sign-in on 2027-02-01. Work those first: $(($batchedBlocked | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedBlocked.Count -gt 10) { ', ...' })"
-        } else { 'None of these is stopped at sign-in on 2027-02-01: each holds a method that survives, so this is migration work rather than rescue.' }
+            "Of these, $($batchedBlocked.Count) hold a phone as their ONLY method that satisfies MFA and $stoppedPhrase. Work those first: $(($batchedBlocked | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedBlocked.Count -gt 10) { ', ...' })"
+        } elseif ($batchedExternal.Count -eq 0) { "${notStoppedPhrase}: each holds a method that survives, so this is migration work rather than rescue." }
+        else { '' }
+        if ($batchedExternal.Count -gt 0) {
+            # Not "each holds a method that survives" when an external user here does not.
+            $lead = if ($blockedLine) { "$blockedLine`nSeparately, " } else { 'Of these, ' }
+            $blockedLine = "$lead$($batchedExternal.Count) $(if ($batchedExternal.Count -eq 1) { 'is an external user' } else { 'are external users' }) whose only MFA method here is a phone. They cannot register a passkey in this tenant yet, so the campaign lists and the group-import file already leave them out; give them Microsoft Authenticator or another surviving method instead: $(($batchedExternal | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedExternal.Count -gt 10) { ', ...' })"
+        }
+        $batchedExternalOther = @($batchedHigh | Where-Object { -not (Test-RowFlag $_.BlockedAtRetirement) -and (Test-RowFlag (Get-PropertyValue $_ 'ExternalUser')) })
+        if ($batchedExternalOther.Count -gt 0) {
+            $otherLine = "Also in this count, $($batchedExternalOther.Count) $(if ($batchedExternalOther.Count -eq 1) { 'is an external user who is not phone-only' } else { 'are external users who are not phone-only' }). The campaign cannot reach them either; confirm each holds Microsoft Authenticator or another surviving method here, or trust MFA from their home tenant: $(($batchedExternalOther | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedExternalOther.Count -gt 10) { ', ...' })"
+            $blockedLine = if ($blockedLine) { "$blockedLine`n$otherLine" } else { $otherLine }
+        }
         $campaignLine = if ($today -lt $autoEnable) {
             'rather than waiting for the Microsoft-managed default to fire on 2026-09-01.'
         } else {
@@ -3271,6 +3957,24 @@ $sample
     # the tenant configuration, not about any individual in the list.
     if ($moderateRows.Count -gt 0) {
         $sample = ($moderateRows | Select-Object -First 10 | ForEach-Object { "  - $($_.DisplayName) <$($_.UserPrincipalName)> [$($_.PhoneMethodsRegistered)]" }) -join "`n"
+        # Step 4 tells somebody to confirm a phishing-resistant method before removing a
+        # phone. For an external user that means a passkey, which cannot be registered for
+        # them in this tenant, so they are named with the method that can be confirmed.
+        $moderateExternal = @($moderateRows | Where-Object { Test-RowFlag (Get-PropertyValue $_ 'ExternalUser') })
+        $externalAction = if ($moderateExternal.Count -gt 0) {
+            $externalUpns = ($moderateExternal | ForEach-Object { $_.UserPrincipalName }) -join ', '
+            $noun = if ($moderateExternal.Count -eq 1) { '1 is an external user' } else { "$($moderateExternal.Count) are external users" }
+            $passkeyState = if ($Now -lt [datetime]'2027-07-01') { 'cannot be registered for external users in this tenant
+   yet' } else { 'could not be registered for external users in this tenant
+   when assessed' }
+            @"
+
+5. Of these, $noun. A passkey $passkeyState (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues),
+   so for them confirm Microsoft Authenticator or another surviving method here, or trust
+   MFA from their home tenant in cross-tenant access settings, before removing a phone:
+   $externalUpns
+"@
+        } else { '' }
         $body = @"
 VALIDATE LEGACY PER-USER MFA EXPOSURE
 
@@ -3295,14 +3999,14 @@ Actions
 3. Fold any confirmed exposure into the main migration campaign.
 4. For users who are simply carrying a stale phone registration, remove it once a
    phishing-resistant method is confirmed. This reduces account-recovery attack surface
-   independently of the retirement.
+   independently of the retirement.$externalAction
 
 First 10 users:
 $sample
 "@
         $tickets.Add((New-Ticket -Priority 'P3 - Moderate' `
             -Summary "Validate legacy per-user MFA exposure: $($moderateRows.Count) users" `
-            -Description $body -DueDate $retirement -Category 'Identity / configuration review' `
+            -Description $body -DueDate $moderateDeadline -Category 'Identity / configuration review' `
             -Risk 'Moderate'))
     }
 
@@ -3789,6 +4493,8 @@ Assert-GraphDependency
 # One clock for the run. Calling Get-Date per row would measure a 300-user tenant's first
 # and last rows against different instants, which is a silly way to get an off-by-one.
 $assessmentStartUtc = (Get-Date).ToUniversalTime()
+# The tense of every console line about the retirement, fixed once from the run's start.
+$retirementWording = Get-RetirementWording -Now $assessmentStartUtc
 
 # Normalize before connecting, so a sign-in name becomes the tenant it belongs to rather
 # than an error from Graph that names neither the problem nor the fix.
@@ -3818,7 +4524,10 @@ Write-Host 'Reading enabled users (members and guests)...' -ForegroundColor Cyan
 # mailboxes, room accounts and service identities are enabled users too, and a campaign
 # group that nudges them to register a passkey reaches nobody. Group-based licenses are
 # included in this property, so it reflects what the tenant actually assigns.
-$userSelect = 'id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses'
+#
+# identities and externalUserState decide which retirement date applies (Test-ExternalUser).
+# Both are returned only on $select, and both are listable on /users.
+$userSelect = 'id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses,identities,externalUserState'
 $signInActivityAvailable = $true
 try {
     $users = Get-GraphCollection -Uri "$script:GraphBase/users?`$select=$userSelect,signInActivity&`$top=500"
@@ -4149,6 +4858,8 @@ $rows = foreach ($user in $enabledUsers) {
 
     $passkeyMethodList = Get-PasskeyMethodList -MethodsRegistered ([string[]]$methods) `
         -PasskeyMethods $passkeyMethods
+    $survivingMfaMethodList = Get-SurvivingMfaMethodList -MethodsRegistered ([string[]]$methods) `
+        -SurvivingMfaMethods $survivingMfaMethods
 
     $privilegeSource = if (-not $privilegeSet.Complete) { $script:PrivilegeNotDetermined }
     elseif ($privilegeSet.UserIds.Contains($id)) {
@@ -4187,16 +4898,35 @@ $rows = foreach ($user in $enabledUsers) {
     $isExcluded = Test-UpnExcluded -UserPrincipalName $upn -Pattern $ExcludeUpnPattern
 
     $rowRisk = if ($isExcluded) { 'Excluded' } else { $risk[0] }
+
+    # External users whose only MFA method is a phone are their own group: BlockedAtRetirement
+    # stays True on the row (a phone IS their only method), ExternalUser tells them apart,
+    # and the summary counts them as ExternalPhoneOnly instead of BlockedAtRetirement. The
+    # instruction differs because a passkey cannot be registered for them in this tenant
+    # yet (see Get-RetirementWording), so "register a passkey" would send a technician to
+    # a dead end.
+    $isExternal = Test-ExternalUser -User $user
+    $externalPhoneOnly = $onlyPhoneBasedMfa -and $isExternal -and -not $isExcluded
+
     $rowReason = if ($isExcluded) {
         'Matched -ExcludeUpnPattern, so not assessed as a migration candidate.'
-    } else { $risk[1] }
+    }
+    elseif ($externalPhoneOnly) { "$($risk[1]) External user: a passkey cannot be registered for them in this tenant yet." }
+    else { $risk[1] }
 
     $nextStep = if ($isExcluded) {
         'No action. Excluded by pattern at run time. Confirm this is a non-human account before treating the exclusion as correct.'
-    } else {
+    }
+    elseif ($externalPhoneOnly) { (Get-RetirementWording -Now $assessmentStartUtc).ExternalNextStep }
+    # A privileged external user who holds a surviving method is not stopped, but the
+    # Critical instruction is a FIDO2 key or passkey, which they cannot register here.
+    elseif ($isExternal -and $rowRisk -eq 'Critical') { (Get-RetirementWording -Now $assessmentStartUtc).ExternalPrivilegedNextStep }
+    # The High instruction is the passkey campaign, whose lists leave external users out.
+    elseif ($isExternal -and $rowRisk -eq 'High') { (Get-RetirementWording -Now $assessmentStartUtc).ExternalOtherNextStep }
+    else {
         Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhoneMethod `
             -UserType $userType -PhoneMethodsRegistered $phoneMethodList `
-            -PerUserMfaState $perUserMfaState -Now $assessmentStartUtc
+            -PerUserMfaState $perUserMfaState -ExternalUser:$isExternal -Now $assessmentStartUtc
     }
 
     # A user with no row in the registration report is not the same as a user with nothing
@@ -4205,7 +4935,7 @@ $rows = foreach ($user in $enabledUsers) {
     # is stated in the column somebody actually reads.
     $allMethods = if ($registration) { ($methods -join '; ') } else { $script:NoReportRowMarker }
 
-    # Nineteen columns, chosen so the file is readable in Excel. The registration report
+    # Twenty-one columns, chosen so the file is readable in Excel. The registration report
     # also returns isMfaCapable, isMfaRegistered, and a per-row timestamp; none of them
     # changed what anybody did with the file, and the evidence age is still reported once,
     # as OldestReportRowUtc in the summary. PreferredMethod is the one addition to that
@@ -4221,6 +4951,17 @@ $rows = foreach ($user in $enabledUsers) {
         Reason                = $rowReason
         NextStep              = $nextStep
         BlockedAtRetirement   = ($onlyPhoneBasedMfa -and -not $isExcluded)
+        # The date Microsoft's blocking prompt applies to this user: 2027-07-01 for an
+        # active Global Administrator or an external user, 2027-02-01 for everyone else.
+        # On every row, not only the blocked ones, so a sort by date is a work order.
+        RetirementDate        = Get-UserRetirementDate -IsExternal $isExternal `
+            -IsActiveGlobalAdmin $privilegeSet.GlobalAdminUserIds.Contains($id) `
+            -GlobalAdminComplete $privilegeSet.GlobalAdminComplete
+        # Credentials homed outside this tenant (Test-ExternalUser), not userType: a B2B
+        # member is external and an internal guest is not. With BlockedAtRetirement, the
+        # pair that marks the separate external group in the file itself, so a filter on
+        # the CSV finds the same people the summary's ExternalPhoneOnly counts.
+        ExternalUser          = $isExternal
         DisplayName           = [string](Get-PropertyValue $user 'displayName')
         UserPrincipalName     = $upn
         UserType              = $userType
@@ -4231,6 +4972,10 @@ $rows = foreach ($user in $enabledUsers) {
         DaysSinceLastSignIn   = $signInAge
         PhoneMethodsRegistered = $phoneMethodList
         AllMethodsRegistered  = $allMethods
+        # The subset of the full list that keeps working and satisfies MFA alone: "who has
+        # MFA beyond SMS and voice". Blank means none; on a row whose AllMethodsRegistered
+        # reads '(no row in registration report)' blank means unknown, as for PasskeyMethods.
+        SurvivingMfaMethods   = $survivingMfaMethodList
         # Beside the full list rather than next to the risk bands, because the question it
         # answers is "what does this person hold", not "how exposed are they". Blank means
         # no passkey; a blank on a row whose AllMethodsRegistered says
@@ -4334,7 +5079,11 @@ $unresolvedTargets = @($smsScope.UnresolvedTargets) + @($voiceScope.UnresolvedTa
 # enabled for the people who need them" are different statements and only the second one
 # ends the migration. A blocked user outside both scopes cannot act on any instruction
 # this tool gives them, so this number gates the campaign rather than following it.
-$blockedRows = @($rows | Where-Object { $_.BlockedAtRetirement })
+#
+# External users are left out: these counts are parts of BlockedAtRetirement, which no
+# longer includes them, and a passkey policy scope is no destination for a user who cannot
+# register a passkey in this tenant anyway.
+$blockedRows = @($rows | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser })
 $blockedOutsidePasskey = @($blockedRows | Where-Object { -not $passkeyScope.UserIds.Contains([string]$_.UserId) })
 $blockedOutsideAuthenticator = @($blockedRows | Where-Object { -not $authenticatorScope.UserIds.Contains([string]$_.UserId) })
 $blockedWithNoDestination = @($blockedRows | Where-Object {
@@ -4349,6 +5098,8 @@ $blockedWithNoDestination = @($blockedRows | Where-Object {
 $phonePreferredLabels = @($script:PreferredMethodValues |
     Where-Object { Test-PreferredMethodIsPhone -Raw $_ } |
     ForEach-Object { Get-FriendlyMethodName $_ })
+
+$mfaCoverage = Get-MfaCoverage -Rows $rows
 
 $summary = [PSCustomObject][ordered]@{
     TenantId                   = $graphContext.TenantId
@@ -4445,11 +5196,35 @@ $summary = [PSCustomObject][ordered]@{
     UsersWithoutPasskey        = @($rows | Where-Object {
         -not $_.PasskeyMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
     }).Count
+    # Who has MFA beyond SMS and voice, over the same population and with the same third
+    # term: UsersWithSurvivingMfa + UsersWithoutSurvivingMfa + UsersMissingFromReport =
+    # EnabledUsersAssessed. "Without" is wider than BlockedAtRetirement: it also holds users
+    # with no MFA method at all, and external and excluded users, who are not stopped by
+    # the retirement because there is no phone to lose or they are counted elsewhere.
+    # Taken from Get-MfaCoverage, which also builds the two coverage files, so each count is
+    # the row count of the file it describes.
+    UsersWithSurvivingMfa      = $mfaCoverage.Satisfied.Count
+    UsersWithoutSurvivingMfa   = $mfaCoverage.NeedsSetup.Count
     # The headline operational number: users who hit the blocking registration prompt on
     # 2027-02-01 because a phone is the only thing they have that satisfies MFA. Narrower
     # than the risk bands, and the one to drive to zero before the date.
-    BlockedAtRetirement        = @($candidateRows | Where-Object BlockedAtRetirement).Count
-    BlockedAdminsAtRetirement  = @($candidateRows | Where-Object { $_.BlockedAtRetirement -and $_.IsAdmin }).Count
+    # Internal users only. An external user whose only MFA method is a phone is counted in
+    # ExternalPhoneOnly instead: same population ($candidateRows), same row flag, told
+    # apart by ExternalUser, so the two add up to every row flagged BlockedAtRetirement.
+    BlockedAtRetirement        = @($candidateRows | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser }).Count
+    BlockedAdminsAtRetirement  = @($candidateRows | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.IsAdmin }).Count
+    # Does not depend on the Global Administrator read: external is decided from the user
+    # object alone, so this is never null for that reason.
+    ExternalPhoneOnly          = @($candidateRows | Where-Object { $_.BlockedAtRetirement -and $_.ExternalUser }).Count
+    # BlockedAtRetirement split by the date the prompt applies to each user, over the same
+    # $candidateRows, so Feb1 + Jul1 = BlockedAtRetirement on every run that reports them.
+    # Both $null, not 0, when the Global Administrator read was incomplete: the rows then
+    # put every internal user on 2027-02-01, which is safe for a deadline but would make
+    # this split claim nobody is on the later date because they are a Global Administrator.
+    BlockedFromFeb1            = $(if ($privilegeSet.GlobalAdminComplete) { @($candidateRows | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.RetirementDate -eq $script:RetirementDateStandard }).Count } else { $null })
+    BlockedFromJul1            = $(if ($privilegeSet.GlobalAdminComplete) { @($candidateRows | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.RetirementDate -eq $script:RetirementDateLater }).Count } else { $null })
+    GlobalAdminDateComplete    = $privilegeSet.GlobalAdminComplete
+    GlobalAdminDateGaps        = (@($privilegeSet.GlobalAdminGaps) + @($privilegeSet.Gaps) | Select-Object -Unique) -join ' | '
     # Whether the destination is open. Every instruction this tool issues ends in "register
     # a passkey or Authenticator", which is only actionable if the method is enabled and
     # the user is inside its scope. A tenant can have a perfect work queue and move nobody.
@@ -4515,6 +5290,18 @@ Export-AssessmentCsv -Data $actionListRows -Path $actionListPath -HeaderWhenEmpt
 $summary | Add-Member -NotePropertyName ActionListPath -NotePropertyValue (Resolve-Path -LiteralPath $actionListPath).Path
 Write-Host "Action list ($($actionListRows.Count) users, attach this to a ticket): $actionListPath" -ForegroundColor Green
 
+# Who can satisfy MFA once SMS and voice are retired, and who needs something set up. Written
+# on every run from every enabled user, so -IncludeUnaffected is not needed to get the whole
+# tenant. Both are user lists with registered methods -- NeedsSetup is a list of who cannot
+# satisfy MFA -- so they are written like every other export, restricted to the owner.
+$stem = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.')
+$mfaSatisfiedPath = $stem + '_MfaSatisfied.csv'
+$mfaNeedsSetupPath = $stem + '_MfaNeedsSetup.csv'
+Export-AssessmentCsv -Data $mfaCoverage.Satisfied -Path $mfaSatisfiedPath -HeaderWhenEmpty $script:MfaSatisfiedColumns -SkipAclHardening:$SkipAclHardening
+Export-AssessmentCsv -Data $mfaCoverage.NeedsSetup -Path $mfaNeedsSetupPath -HeaderWhenEmpty $script:MfaNeedsSetupColumns -SkipAclHardening:$SkipAclHardening
+$summary | Add-Member -NotePropertyName MfaSatisfiedPath -NotePropertyValue (Resolve-Path -LiteralPath $mfaSatisfiedPath).Path
+$summary | Add-Member -NotePropertyName MfaNeedsSetupPath -NotePropertyValue (Resolve-Path -LiteralPath $mfaNeedsSetupPath).Path
+
 # The two actionable no-passkey exports, written on every run for the same reason the action
 # list is: both are derived from rows already in memory and cost no Graph call.
 #
@@ -4565,12 +5352,16 @@ $allNoPasskey = @(Get-NoPasskeyCandidate @noPasskeyArgs)
 $allCampaign = @(Get-NoPasskeyCandidate @noPasskeyArgs -RequirePhoneMethod)
 
 # Kept and omitted are split from one evaluated collection, so they sum to the qualifying
-# population by construction. The omitted count therefore contains only users who would
+# population by construction. Each omitted count therefore contains only users who would
 # otherwise have been on that specific file, and the two files' omitted counts can differ.
-$noPasskeyRows = @($allNoPasskey | Where-Object { -not $_.PrivilegeSource })
-$noPasskeyOmitted = @($allNoPasskey | Where-Object { $_.PrivilegeSource })
-$campaignRows = @($allCampaign | Where-Object { -not $_.PrivilegeSource })
-$campaignOmitted = @($allCampaign | Where-Object { $_.PrivilegeSource })
+$noPasskeySplit = Split-NoPasskeyCandidate -Candidates $allNoPasskey
+$campaignSplit = Split-NoPasskeyCandidate -Candidates $allCampaign
+$noPasskeyRows = @($noPasskeySplit.Kept)
+$noPasskeyOmitted = @($noPasskeySplit.PrivilegedOmitted)
+$noPasskeyExternalOmitted = @($noPasskeySplit.ExternalOmitted)
+$campaignRows = @($campaignSplit.Kept)
+$campaignOmitted = @($campaignSplit.PrivilegedOmitted)
+$campaignExternalOmitted = @($campaignSplit.ExternalOmitted)
 
 # Reconcile the list against UsersWithoutPasskey before anything is written. Field values
 # only -- no names -- so the warning can be pasted into a ticket or a bug report.
@@ -4598,11 +5389,13 @@ if ($privilegeSet.Complete) {
     $summary | Add-Member -NotePropertyName NoPasskeyListPath -NotePropertyValue (Resolve-Path -LiteralPath $noPasskeyListPath).Path
     $summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue $campaignOmitted.Count
     $summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue $noPasskeyOmitted.Count
+    $summary | Add-Member -NotePropertyName CampaignExternalOmitted -NotePropertyValue $campaignExternalOmitted.Count
+    $summary | Add-Member -NotePropertyName NoPasskeyExternalOmitted -NotePropertyValue $noPasskeyExternalOmitted.Count
 
     # The group-import file: the no-passkey list above, cut to licensed users, in the shape
     # Entra's own "Import members" template takes (one header line, one object ID per line).
     # Cut from $noPasskeyRows, never rebuilt, so it inherits every hold-back that list has --
-    # privileged, excluded by pattern, passkey registered, no report row -- and can only be
+    # privileged, external, excluded by pattern, passkey registered, no report row -- and can only be
     # narrower. Object IDs rather than UPNs because a UPN can change between this run and the
     # upload. The ID is checked to be GUID-shaped characters only, so nothing in this file
     # can be read as a formula or a second column; Graph's ids always are.
@@ -4649,6 +5442,10 @@ else {
     $summary | Add-Member -NotePropertyName NoPasskeyListPath -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue $null
+    # Null with the rest: whether an external user would have been held back as privileged
+    # instead is part of what could not be read.
+    $summary | Add-Member -NotePropertyName CampaignExternalOmitted -NotePropertyValue $null
+    $summary | Add-Member -NotePropertyName NoPasskeyExternalOmitted -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignGroupImportCount -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignGroupUnlicensedOmitted -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignGroupLicenseUnknownOmitted -NotePropertyValue $null
@@ -4690,7 +5487,7 @@ if ($ExportTickets) {
 
     $ticketResult = New-TicketExport -Rows $rows -Path $ticketPath -Customer $CustomerName `
         -MaxIndividual $MaxIndividualTickets -History $history `
-        -SkipAclHardening:$SkipAclHardening
+        -SkipAclHardening:$SkipAclHardening -Now $assessmentStartUtc
 
     Save-TicketHistory -Path $historyPath -History $ticketResult.History -SkipAclHardening:$SkipAclHardening
 
@@ -4714,11 +5511,32 @@ if ($ExportTickets) {
 Write-Host ''
 if ($summary.BlockedAtRetirement -gt 0) {
     $adminNote = if ($summary.BlockedAdminsAtRetirement -gt 0) { " $($summary.BlockedAdminsAtRetirement) of them privileged." } else { '' }
-    Write-Host "$($summary.BlockedAtRetirement) user(s) lose their sign-in on 2027-02-01. A phone is their only method that satisfies MFA.$adminNote" -ForegroundColor Red
+    if ($summary.GlobalAdminDateComplete) {
+        # Split by the date each user's prompt applies, because the two groups are worked to
+        # different deadlines. Once 2027-02-01 has gone by and 2027-07-01 has not, the later
+        # group is the one a technician can still get ahead of, so it is printed first.
+        $standardLine = if ($summary.BlockedFromFeb1 -gt 0) { "$($summary.BlockedFromFeb1) user(s) $($retirementWording.BlockedLine)" } else { $null }
+        $laterLine = if ($summary.BlockedFromJul1 -gt 0) { "$($summary.BlockedFromJul1) user(s) $($retirementWording.LaterBlockedLine)" } else { $null }
+        $ordered = if ($retirementWording.Passed -and -not $retirementWording.LaterPassed) { @($laterLine, $standardLine) } else { @($standardLine, $laterLine) }
+        foreach ($line in $ordered | Where-Object { $_ }) { Write-Host $line -ForegroundColor Red }
+        if ($summary.BlockedAdminsAtRetirement -gt 0) { Write-Host "$($summary.BlockedAdminsAtRetirement) of these $($summary.BlockedAtRetirement) are privileged." -ForegroundColor Red }
+    }
+    else {
+        Write-Host "$($summary.BlockedAtRetirement) user(s) $($retirementWording.BlockedLine)$adminNote" -ForegroundColor Red
+        # Unknown is not zero: the rows put every internal user on the earlier date rather
+        # than claim the later one for somebody this run could not show was entitled to it.
+        Write-Host "Which of them are active Global Administrators, who have until $script:RetirementDateLater, could not be determined; every internal user is shown on $script:RetirementDateStandard." -ForegroundColor Yellow
+    }
     Write-Host 'This is the number to drive to zero. Everything else is posture.' -ForegroundColor Red
 }
 else {
-    Write-Host 'Nobody loses their sign-in on 2027-02-01: no user holds a phone as their only method that satisfies MFA.' -ForegroundColor Green
+    Write-Host $retirementWording.NobodyBlockedLine -ForegroundColor Green
+}
+
+# Its own line, after the stopped count rather than inside it: the instruction that count
+# carries ("register a passkey") is one these users cannot follow in this tenant yet.
+if ($summary.ExternalPhoneOnly -gt 0) {
+    Write-Host "$($summary.ExternalPhoneOnly) user(s) $($retirementWording.ExternalLine)" -ForegroundColor Yellow
 }
 
 # Whether the exit exists. Printed immediately after the lockout number because it changes
@@ -4775,6 +5593,18 @@ if ($summary.EnabledUsersAssessed -gt 0) {
     Write-Host "  Adoption $adoption% of the $known user(s) whose registration could be read; report coverage $coverage% of enabled users." -ForegroundColor DarkGray
 }
 
+Write-Host ''
+Write-Host 'MFA beyond SMS and voice' -ForegroundColor Magenta
+Write-Host "  Users holding one                  $($summary.UsersWithSurvivingMfa)   (Authenticator, passkey, FIDO2, Windows Hello, OATH, certificate, ...)" -ForegroundColor Cyan
+Write-Host "  Users holding none                 $($summary.UsersWithoutSurvivingMfa)   (a phone only, or no MFA method at all)" -ForegroundColor Cyan
+Write-Host "  With + without + unknown = $($summary.UsersWithSurvivingMfa) + $($summary.UsersWithoutSurvivingMfa) + $($summary.UsersMissingFromReport) = $($summary.EnabledUsersAssessed) enabled users assessed." -ForegroundColor DarkGray
+Write-Host '  Registered methods, not usage.' -ForegroundColor DarkGray
+Write-Host "  Holding one:  $($summary.MfaSatisfiedPath)" -ForegroundColor Green
+Write-Host "  Holding none: $($summary.MfaNeedsSetupPath)" -ForegroundColor Green
+if ($mfaCoverage.Unknown -gt 0) {
+    Write-Host "  $($mfaCoverage.Unknown) user(s) with no row in the registration report are in neither file; check them in the Entra portal." -ForegroundColor Yellow
+}
+
 # Privileged accounts, and whether the question was answered at all.
 if (-not $privilegeSet.Complete) {
     Write-Host ''
@@ -4793,6 +5623,14 @@ else {
     Write-Host '  Omitted means handled separately, NOT lower risk and NOT "does not need a passkey" -- a privileged account without one is the most exposed row in the tenant. Work those by hand from the assessment CSV, where PrivilegeSource names why each was held back.' -ForegroundColor Yellow
     Write-Host "  Coverage: $($privilegeSet.CoverageNote)" -ForegroundColor DarkGray
 
+    # Printed even at zero, so the operator who once removed them by hand can see the tool
+    # now does it. A privileged external user is counted above, not here.
+    Write-Host ''
+    Write-Host "External users held out of the lists (they cannot register a passkey in this tenant): $($noPasskeyExternalOmitted.Count) from the no-passkey export, $($campaignExternalOmitted.Count) from the SMS/voice campaign list." -ForegroundColor $(if ($noPasskeyExternalOmitted.Count -gt 0) { 'Yellow' } else { 'Cyan' })
+    if ($noPasskeyExternalOmitted.Count -gt 0) {
+        Write-Host '  They stay in the assessment CSV (ExternalUser = True). Give them Microsoft Authenticator or another surviving method in this tenant, or, where their home organization uses Microsoft Entra, trust its MFA in cross-tenant access settings.' -ForegroundColor Cyan
+    }
+
     Write-Host ''
     Write-Host "Users without a passkey, nonprivileged ($($noPasskeyRows.Count)): $noPasskeyListPath" -ForegroundColor Green
     Write-Host "Of those, SMS/voice registered ($($campaignRows.Count)): $campaignListPath" -ForegroundColor Green
@@ -4806,7 +5644,7 @@ else {
 # day itself: these people are not locked out, but the prompt they are used to seeing
 # disappears with no warning unless somebody changes their default first.
 if ($summary.UsersDefaultingToPhonePrompt -gt 0) {
-    Write-Host "$($summary.UsersDefaultingToPhonePrompt) user(s) are not locked out but still default to SMS or voice as their preferred sign-in prompt, even though a stronger method is registered. Have them set a different default in Security Info before 2027-02-01, or expect a confused support call that day instead of a lockout." -ForegroundColor Yellow
+    Write-Host "$($summary.UsersDefaultingToPhonePrompt) user(s) are not stopped at sign-in but still default to SMS or voice as their preferred sign-in prompt, even though a stronger method is registered. $($retirementWording.DefaultPromptLine)" -ForegroundColor Yellow
 }
 
 # Immediately after, because it changes how long the queue really is.
@@ -4862,7 +5700,7 @@ else {
     Write-Host "  Policy migration: $($summary.PolicyMigrationState). The legacy portal pages still govern this tenant and have NO API. Check both by hand:" -ForegroundColor Red
     Write-Host '    1. Entra ID > Users > Per-user MFA > service settings: call/text verification options, app passwords, trusted IPs.' -ForegroundColor Yellow
     Write-Host '    2. Entra ID > Protection > Password reset > Authentication methods: Mobile phone / Office phone for SSPR.' -ForegroundColor Yellow
-    Write-Host '    The retirement covers SSPR too: a user whose only reset method is a phone loses self-service reset on 2027-02-01.' -ForegroundColor Yellow
+    Write-Host "    $($retirementWording.SsprLine)" -ForegroundColor Yellow
     Write-Host '    Finish the migration (Authentication methods > Policies > Manage migration) and both pages stop applying.' -ForegroundColor Yellow
 }
 
@@ -4877,7 +5715,7 @@ if (-not $authStrengthsReadable) {
     Write-Host '  Authentication strengths: could not be read. Check Entra ID > Protection > Authentication strengths by hand for SMS/voice combinations.' -ForegroundColor Yellow
 }
 elseif ($summary.AuthStrengthsOnlySmsVoice) {
-    Write-Host "  Authentication strengths: UNSATISFIABLE after retirement (every allowed combination uses SMS/voice): $(ConvertTo-ConsoleSafeText $summary.AuthStrengthsOnlySmsVoice). Any CA policy using these locks its users out on 2027-02-01." -ForegroundColor Red
+    Write-Host "  Authentication strengths: UNSATISFIABLE after retirement (every allowed combination uses SMS/voice): $(ConvertTo-ConsoleSafeText $summary.AuthStrengthsOnlySmsVoice). $($retirementWording.StrengthLine)" -ForegroundColor Red
 }
 elseif ($summary.AuthStrengthsAllowingSmsVoice) {
     Write-Host "  Authentication strengths: these permit SMS/voice among other methods: $(ConvertTo-ConsoleSafeText $summary.AuthStrengthsAllowingSmsVoice). Users satisfying them by phone must move to a surviving method." -ForegroundColor Yellow
@@ -4980,7 +5818,8 @@ if ($caReadable -and $authStrengthsReadable) {
 }
 
 Write-Host "`n2026-09-01  Passkey auto-enablement and registration nudge $(if ($assessmentStartUtc -lt [datetime]'2026-09-01') { 'begins' } else { 'began - already in effect' })." -ForegroundColor Yellow
-Write-Host '2027-02-01  SMS and voice retired. No opt-out.' -ForegroundColor Red
+Write-Host $retirementWording.TimelineLine -ForegroundColor Red
+Write-Host $retirementWording.LaterTimelineLine -ForegroundColor $(if ($retirementWording.LaterPassed) { 'Red' } else { 'Yellow' })
 Write-Host 'Passkey deployment guide: https://aka.ms/passkey-deployment-guide' -ForegroundColor Cyan
 Write-Host 'Read-only run. No tenant settings were changed.' -ForegroundColor Green
 

@@ -69,10 +69,23 @@ Describe 'Example-MigrationImpact.csv' {
         # does not -- what a safe user's sign-in prompt still defaults to. PasskeyMethods
         # is the other: who holds a passkey is the rollout's own question, and neither the
         # risk bands nor IsPasswordlessCapable answers it without over-counting.
+        # RetirementDate is the third: Microsoft gives active Global Administrators and
+        # external users a later date, and a sort by it is the work order. ExternalUser is
+        # the fourth: an external user with only a phone cannot register a passkey here yet,
+        # and without the column an imported CSV cannot tell them from the stranded.
+        # SurvivingMfaMethods is the fifth: "who has MFA beyond SMS and voice" is asked of
+        # the file directly, and AllMethodsRegistered answers it only to a reader who knows
+        # which of thirty-odd enum values survive and satisfy MFA alone.
         $columns = $script:Assessment[0].PSObject.Properties.Name
-        $columns.Count | Should -BeLessOrEqual 19
+        $columns.Count | Should -BeLessOrEqual 22
         $columns | Should -Not -Contain 'IsMfaCapable'
         $columns | Should -Not -Contain 'RegistrationReportLastUpdatedUtc'
+    }
+
+    It 'shows the later retirement date on an active Global Administrator and an external guest, and nobody else' {
+        $later = @($script:Assessment | Where-Object RetirementDate -eq '2027-07-01' | ForEach-Object DisplayName | Sort-Object)
+        $later | Should -Be @('Dale Hendricks', 'Ingrid Solberg')
+        @($script:Assessment | Where-Object { $_.RetirementDate -notin '2027-02-01', '2027-07-01' }) | Should -BeNullOrEmpty
     }
 
     It 'has exactly the schema the script writes, in the same order' {
@@ -328,20 +341,30 @@ Describe 'The samples are reproducible' {
     # the data had changed -- and a diff nobody can explain is a diff nobody regenerates.
 
     It 'regenerates byte-identical files from unchanged inputs' {
+        # Generated into a scratch folder and compared with the committed files, rather than
+        # regenerated in place and hashed before and after. In place, a failing run left the
+        # working tree rewritten, and a contributor with an uncommitted sample edit had it
+        # overwritten by the suite.
         $generator = Join-Path (Split-Path -Parent $PSScriptRoot) 'examples/New-ExampleOutput.ps1'
         $generator | Should -Exist
 
         $samples = @(
             'Example-MigrationImpact.csv'
             'Example-ActionList.csv'
+            'Example-NoPasskeyNonprivileged.csv'
             'Example-SmsVoiceNoPasskey.csv'
+            'Example-MfaSatisfied.csv'
+            'Example-MfaNeedsSetup.csv'
             'Example-Tickets.csv'
             'Example-Report.html'
-        ) | ForEach-Object { Join-Path $script:ExamplesDir $_ }
+            'Example-EstateReport.html'
+        )
 
-        $before = @{}
+        $scratch = Join-Path $TestDrive 'regenerated'
+        New-Item -ItemType Directory -Path $scratch | Out-Null
+        $committedBefore = @{}
         foreach ($sample in $samples) {
-            $before[$sample] = (Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash
+            $committedBefore[$sample] = (Get-FileHash -LiteralPath (Join-Path $script:ExamplesDir $sample) -Algorithm SHA256).Hash
         }
 
         # A child process, so nothing the generator dot-sources leaks into the suite.
@@ -349,20 +372,28 @@ Describe 'The samples are reproducible' {
         if (-not (Test-Path -LiteralPath $pwshPath)) { $pwshPath = 'pwsh' }
 
         $process = Start-Process -FilePath $pwshPath -PassThru -Wait -NoNewWindow `
-            -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) `
-            -RedirectStandardError ([System.IO.Path]::GetTempFileName()) `
-            -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $generator)
+            -RedirectStandardOutput (Join-Path $TestDrive 'generator.out') `
+            -RedirectStandardError (Join-Path $TestDrive 'generator.err') `
+            -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $generator, '-OutputDirectory', $scratch)
 
-        $process.ExitCode | Should -Be 0 -Because 'the sample generator must run cleanly'
+        $process.ExitCode | Should -Be 0 -Because "the sample generator must run cleanly: $(Get-Content -LiteralPath (Join-Path $TestDrive 'generator.err') -Raw)"
 
         # Collected rather than asserted one by one: a Should ends the It at the first
         # mismatch, and on a CI-only platform that turns one failing run into several.
         $changed = @(foreach ($sample in $samples) {
-                if ((Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash -ne $before[$sample]) {
-                    Split-Path -Leaf $sample
+                $fresh = Join-Path $scratch $sample
+                if (-not (Test-Path -LiteralPath $fresh) -or
+                    (Get-FileHash -LiteralPath $fresh -Algorithm SHA256).Hash -ne $committedBefore[$sample]) {
+                    $sample
                 }
             })
-        $changed | Should -BeNullOrEmpty -Because "these changed with no change to their inputs: $($changed -join ', ')"
+        $changed | Should -BeNullOrEmpty -Because "these differ from a regeneration with no change to their inputs (run ./examples/New-ExampleOutput.ps1 and commit the result): $($changed -join ', ')"
+
+        # And the committed files themselves were left alone.
+        foreach ($sample in $samples) {
+            (Get-FileHash -LiteralPath (Join-Path $script:ExamplesDir $sample) -Algorithm SHA256).Hash |
+                Should -Be $committedBefore[$sample] -Because "the suite must not rewrite $sample"
+        }
     }
 }
 
@@ -403,6 +434,22 @@ Describe 'Rows that have been through a CSV sort the same as rows that have not'
     }
 }
 
+Describe 'Every sample the generator writes is pinned to LF' {
+    # Export-Csv writes CRLF on Windows. The generator rewrites the files in its $generated
+    # list to LF; a sample written but left off that list regenerates differently on Windows
+    # only, so the byte-for-byte test above fails there and nowhere a contributor runs it.
+    It 'lists every -Path the generator writes to in $generated' {
+        $text = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'examples/New-ExampleOutput.ps1') -Raw
+        $written = @([regex]::Matches($text, '(?m)^(?:\$null = )?(?:Export-AssessmentCsv|New-TicketExport|New-HtmlReport)\b[^\r\n]*?-Path (\$\w+)') |
+                ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, 'Out-File -LiteralPath (\$\w+)') | ForEach-Object { $_.Groups[1].Value })
+        $listLine = [regex]::Match($text, '(?m)^\$generated = @\(([^)]*)\)').Groups[1].Value
+        $listed = @($listLine -split ',\s*' | ForEach-Object { $_.Trim() })
+
+        $written.Count | Should -BeGreaterThan 8
+        @($written | Where-Object { $_ -notin $listed }) | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'The empty-file headers match the published schema' {
     # A run with nobody to export writes these header lists instead of a bare byte-order
     # mark. They are a second copy of each schema, so they are held to the samples, which
@@ -410,6 +457,8 @@ Describe 'The empty-file headers match the published schema' {
     It 'has <Name> equal to the header of <Sample>' -ForEach @(
         @{ Name = 'AssessmentColumns'; Sample = 'Example-MigrationImpact.csv' }
         @{ Name = 'ActionListColumns'; Sample = 'Example-ActionList.csv' }
+        @{ Name = 'MfaSatisfiedColumns'; Sample = 'Example-MfaSatisfied.csv' }
+        @{ Name = 'MfaNeedsSetupColumns'; Sample = 'Example-MfaNeedsSetup.csv' }
     ) {
         $examples = Join-Path (Split-Path -Parent $PSScriptRoot) 'examples'
         $header = @(Get-Content -LiteralPath (Join-Path $examples $Sample) -TotalCount 1)[0].TrimStart([char]0xFEFF)

@@ -463,9 +463,10 @@ Describe 'The campaign count travels with the file' {
         $text | Should -Match 'CampaignCandidates -NotePropertyValue \$campaignRows\.Count'
         $text | Should -Match 'NoPasskeyNonprivileged -NotePropertyValue \$noPasskeyRows\.Count'
         # Kept and omitted split from one evaluated collection, so they sum by construction
-        # and the omitted count can only hold users who would otherwise have qualified.
-        $text | Should -Match '\$campaignRows = @\(\$allCampaign \| Where-Object \{ -not \$_\.PrivilegeSource \}\)'
-        $text | Should -Match '\$campaignOmitted = @\(\$allCampaign \| Where-Object \{ \$_\.PrivilegeSource \}\)'
+        # and the omitted counts can only hold users who would otherwise have qualified.
+        $text | Should -Match '\$campaignSplit = Split-NoPasskeyCandidate -Candidates \$allCampaign'
+        $text | Should -Match '\$campaignRows = @\(\$campaignSplit\.Kept\)'
+        $text | Should -Match '\$campaignOmitted = @\(\$campaignSplit\.PrivilegedOmitted\)'
     }
 
     It 'builds the list from every enabled user, not just migration candidates' {

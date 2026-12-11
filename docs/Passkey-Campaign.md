@@ -24,7 +24,7 @@ Both need only `Microsoft.Graph.Authentication`; every call goes through `Invoke
     -ExcludeUpn frontdesk@contoso-example.com
 ```
 
-Active means: member (not guest), enabled, licensed, a **successful** sign-in in the last 30 days (`-ActiveWithinDays`), and not excluded by name, pattern or break-glass. Scopes: `User.Read.All`, `AuditLog.Read.All`. Sign-in activity needs Entra ID P1 or P2; without it the run stops, because it cannot tell active from idle.
+Active means: member (not guest), not external, enabled, licensed, a **successful** sign-in in the last 30 days (`-ActiveWithinDays`), and not excluded by name, pattern or break-glass. Scopes: `User.Read.All`, `AuditLog.Read.All`. Sign-in activity needs Entra ID P1 or P2; without it the run stops, because it cannot tell active from idle.
 
 It writes, under `reports\<label>\`:
 
@@ -35,6 +35,7 @@ Audience plus excluded equals every account read. Review before moving on:
 
 - **Shared mailboxes** are normally disabled and unlicensed, so they drop out. One that is enabled, licensed and signing in looks like a person to Graph; add it to `-ExcludeUpn`.
 - **Service accounts** have no Graph marker. `InteractiveSignInInWindow = No` flags audience accounts with no interactive sign-in attempt in the window. The nudge only appears during an interactive MFA sign-in, so those are either service accounts to exclude or people who will not see the nudge.
+- **External users are left out**, B2B members as well as guests, with the reason `External (cannot register a passkey in this tenant)`: passkey registration [isn't supported for external users in the resource tenant](https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues). External is decided as the assessment decides it, from a `federated` sign-in identity or any `externalUserState`, read in the same users request. A user whose identities do not come back stays in: a nudge an external user cannot complete costs nothing, an internal user dropped from the campaign misses it. Give external users Microsoft Authenticator or another surviving method instead.
 - **Admins stay in.** A passkey is what you want an admin to register, so `IsAdmin` is shown, not used to exclude.
 
 ## 2. Preview the change (read-only)

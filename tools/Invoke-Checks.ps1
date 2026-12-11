@@ -18,16 +18,60 @@
 .PARAMETER TestResultPath
     Optional NUnit XML path for Pester results (CI uploads it).
 
+.PARAMETER AllZones
+    Runs every check once per time zone CI uses (UTC, Pacific/Auckland,
+    America/Chicago), one after another, and exits 0 only if all of them
+    pass. Linux and macOS only: TZ is read when pwsh starts, and Windows
+    ignores it. Sequential on purpose: the end-to-end tests write into the
+    repository's reports folder, and parallel suites have collided there.
+
 .EXAMPLE
     ./tools/Invoke-Checks.ps1
+
+.EXAMPLE
+    ./tools/Invoke-Checks.ps1 -AllZones
 #>
 [CmdletBinding()]
 param(
-    [string]$TestResultPath
+    [string]$TestResultPath,
+    [switch]$AllZones
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+if ($AllZones) {
+    if ($IsWindows) {
+        Write-Error 'Windows ignores TZ, so -AllZones cannot change the zone here. Run it on Linux or macOS, or rely on CI.'
+        exit 2
+    }
+    if ($TestResultPath) {
+        Write-Error '-AllZones writes no test result file; each zone would overwrite the last.'
+        exit 2
+    }
+    # The zones of the CI matrix in .github/workflows; a test keeps the two lists equal.
+    $zones = @('UTC', 'Pacific/Auckland', 'America/Chicago')
+    $pwsh = Join-Path $PSHOME 'pwsh'
+    $outcomes = foreach ($zone in $zones) {
+        Write-Host "`n######## $zone ########" -ForegroundColor Cyan
+        $previous = $env:TZ
+        try {
+            $env:TZ = $zone
+            # Out-Host, because this loop's output is $outcomes: without it every line the
+            # child prints is collected as an outcome and the suite's own output is hidden.
+            & $pwsh -NoProfile -NonInteractive -File $PSCommandPath | Out-Host
+            [PSCustomObject]@{ Zone = $zone; ExitCode = $LASTEXITCODE }
+        }
+        finally { $env:TZ = $previous }
+    }
+    Write-Host "`n== All zones =="
+    foreach ($outcome in $outcomes) {
+        Write-Host ('{0,-20} {1}' -f $outcome.Zone, $(if ($outcome.ExitCode -eq 0) { 'passed' } else { "FAILED (exit $($outcome.ExitCode))" })) `
+            -ForegroundColor $(if ($outcome.ExitCode -eq 0) { 'Green' } else { 'Red' })
+    }
+    if (@($outcomes | Where-Object ExitCode -ne 0).Count -gt 0) { exit 1 }
+    exit 0
+}
 $inCi = [bool]$env:GITHUB_ACTIONS
 
 $pester = Get-Module -ListAvailable Pester |
