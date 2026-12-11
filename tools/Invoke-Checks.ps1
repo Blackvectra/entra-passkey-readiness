@@ -57,7 +57,9 @@ if ($AllZones) {
         $previous = $env:TZ
         try {
             $env:TZ = $zone
-            & $pwsh -NoProfile -NonInteractive -File $PSCommandPath
+            # Out-Host, because this loop's output is $outcomes: without it every line the
+            # child prints is collected as an outcome and the suite's own output is hidden.
+            & $pwsh -NoProfile -NonInteractive -File $PSCommandPath | Out-Host
             [PSCustomObject]@{ Zone = $zone; ExitCode = $LASTEXITCODE }
         }
         finally { $env:TZ = $previous }
