@@ -59,10 +59,10 @@ BeforeAll {
 
 Describe 'The row says who is external' {
 
-    It 'writes ExternalUser right after RetirementDate, in a 21-column CSV' {
+    It 'writes ExternalUser right after RetirementDate, in a 22-column CSV' {
         $index = [array]::IndexOf([string[]]$script:Columns, 'RetirementDate')
         $script:Columns[$index + 1] | Should -BeExactly 'ExternalUser'
-        $script:Columns.Count | Should -Be 21
+        $script:Columns.Count | Should -Be 22
     }
 
     It 'gives an external user with only a phone the external next step, not the passkey one' {

@@ -1829,6 +1829,28 @@ function Test-OnlyPhoneBasedMfa {
     return ($surviving.Count -eq 0)
 }
 
+function Get-SurvivingMfaMethodList {
+    # Which of a user's registered methods both survive the retirement and satisfy MFA on
+    # their own ($survivingMfaMethods), as a sorted, semicolon-joined string, or empty when
+    # none do. It answers "who has MFA beyond SMS and voice" per user, in the same shape as
+    # PasskeyMethods: blank means none, and passkeys appear here too because they survive.
+    #
+    # Email, security questions and a Temporary Access Pass are left out: they survive but
+    # do not satisfy MFA alone, so listing them would make a phone-only user look covered.
+    # An unrecognized method is left out for the same reason it is everywhere else: an
+    # unknown spelling must make a user look more exposed, never less.
+    param(
+        [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][string[]]$MethodsRegistered,
+        [Parameter(Mandatory)][string[]]$SurvivingMfaMethods
+    )
+
+    if ($null -eq $MethodsRegistered) { return '' }
+
+    $found = @($MethodsRegistered | Where-Object { $_ -in $SurvivingMfaMethods } | Sort-Object -Unique)
+    if ($found.Count -eq 0) { return '' }
+    return ($found -join '; ')
+}
+
 function Get-PasskeyMethodList {
     # Which of a user's registered methods are passkeys, as a sorted, semicolon-joined
     # string, or empty when none are. Empty rather than 'None' so a reader can filter the
@@ -2763,6 +2785,8 @@ $externalHtml
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (Get-PropertyValue $Summary 'UsersWithPasskey'))</div><div class="l">Hold a passkey</div></div>
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersWithoutPasskey')))</div><div class="l">No passkey</div></div>
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersMissingFromReport')))</div><div class="l">Unknown status</div></div>
+<div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersWithSurvivingMfa')))</div><div class="l">MFA beyond SMS/voice</div></div>
+<div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'UsersWithoutSurvivingMfa')))</div><div class="l">No MFA beyond SMS/voice</div></div>
 <div class="card"><div class="n">$(ConvertTo-SafeHtml (& $notAvailableIfNull (Get-PropertyValue $Summary 'CampaignCandidates')))</div><div class="l">SMS/voice, no passkey</div></div>
 </div>
 <p class="note">These are registration figures, not usage or policy-eligibility figures. A registered passkey is not evidence that it has been used or that the user is inside the passkey policy's scope, and &quot;no passkey&quot; is not the same as being locked out on 2027-02-01 &mdash; see the per-user rows for what else each user holds. &quot;SMS/voice, no passkey&quot; is a subset of &quot;No passkey&quot;, not the whole of it.$(
@@ -3345,7 +3369,7 @@ $script:NoPasskeyCandidateColumns = @(
 $script:AssessmentColumns = @(
     'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'ExternalUser', 'DisplayName', 'UserPrincipalName',
     'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
-    'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
+    'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'SurvivingMfaMethods', 'PasskeyMethods',
     'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
 )
 $script:ActionListColumns = @('Priority', 'User', 'SignIn', 'LastSignIn', 'Has', 'Problem', 'DoThis')
@@ -4703,6 +4727,8 @@ $rows = foreach ($user in $enabledUsers) {
 
     $passkeyMethodList = Get-PasskeyMethodList -MethodsRegistered ([string[]]$methods) `
         -PasskeyMethods $passkeyMethods
+    $survivingMfaMethodList = Get-SurvivingMfaMethodList -MethodsRegistered ([string[]]$methods) `
+        -SurvivingMfaMethods $survivingMfaMethods
 
     $privilegeSource = if (-not $privilegeSet.Complete) { $script:PrivilegeNotDetermined }
     elseif ($privilegeSet.UserIds.Contains($id)) {
@@ -4815,6 +4841,10 @@ $rows = foreach ($user in $enabledUsers) {
         DaysSinceLastSignIn   = $signInAge
         PhoneMethodsRegistered = $phoneMethodList
         AllMethodsRegistered  = $allMethods
+        # The subset of the full list that keeps working and satisfies MFA alone: "who has
+        # MFA beyond SMS and voice". Blank means none; on a row whose AllMethodsRegistered
+        # reads '(no row in registration report)' blank means unknown, as for PasskeyMethods.
+        SurvivingMfaMethods   = $survivingMfaMethodList
         # Beside the full list rather than next to the risk bands, because the question it
         # answers is "what does this person hold", not "how exposed are they". Blank means
         # no passkey; a blank on a row whose AllMethodsRegistered says
@@ -5032,6 +5062,15 @@ $summary = [PSCustomObject][ordered]@{
     UsersWithPasskey           = @($rows | Where-Object { $_.PasskeyMethods }).Count
     UsersWithoutPasskey        = @($rows | Where-Object {
         -not $_.PasskeyMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
+    }).Count
+    # Who has MFA beyond SMS and voice, over the same population and with the same third
+    # term: UsersWithSurvivingMfa + UsersWithoutSurvivingMfa + UsersMissingFromReport =
+    # EnabledUsersAssessed. "Without" is wider than BlockedAtRetirement: it also holds users
+    # with no MFA method at all, and external and excluded users, who are not stopped by
+    # the retirement because there is no phone to lose or they are counted elsewhere.
+    UsersWithSurvivingMfa      = @($rows | Where-Object { $_.SurvivingMfaMethods }).Count
+    UsersWithoutSurvivingMfa   = @($rows | Where-Object {
+        -not $_.SurvivingMfaMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
     }).Count
     # The headline operational number: users who hit the blocking registration prompt on
     # 2027-02-01 because a phone is the only thing they have that satisfies MFA. Narrower
@@ -5408,6 +5447,13 @@ if ($summary.EnabledUsersAssessed -gt 0) {
     $adoption = if ($known -gt 0) { [math]::Round((100.0 * $summary.UsersWithPasskey / $known), 1) } else { 0 }
     Write-Host "  Adoption $adoption% of the $known user(s) whose registration could be read; report coverage $coverage% of enabled users." -ForegroundColor DarkGray
 }
+
+Write-Host ''
+Write-Host 'MFA beyond SMS and voice' -ForegroundColor Magenta
+Write-Host "  Users holding one                  $($summary.UsersWithSurvivingMfa)   (Authenticator, passkey, FIDO2, Windows Hello, OATH, certificate, ...)" -ForegroundColor Cyan
+Write-Host "  Users holding none                 $($summary.UsersWithoutSurvivingMfa)   (a phone only, or no MFA method at all)" -ForegroundColor Cyan
+Write-Host "  With + without + unknown = $($summary.UsersWithSurvivingMfa) + $($summary.UsersWithoutSurvivingMfa) + $($summary.UsersMissingFromReport) = $($summary.EnabledUsersAssessed) enabled users assessed." -ForegroundColor DarkGray
+Write-Host '  Registered methods, not usage. The per-user list is the SurvivingMfaMethods column; -IncludeUnaffected writes every user.' -ForegroundColor DarkGray
 
 # Privileged accounts, and whether the question was answered at all.
 if (-not $privilegeSet.Complete) {

@@ -811,6 +811,10 @@ end {
             # tenant to tenant without needing their candidate counts to match.
             UsersWithPasskey           = & $get 'UsersWithPasskey'
             UsersWithoutPasskey        = & $get 'UsersWithoutPasskey'
+            # Who has MFA beyond SMS and voice, over every enabled user like the passkey pair.
+            # Blank for a tenant assessed by a build that predates the counts.
+            UsersWithSurvivingMfa      = & $get 'UsersWithSurvivingMfa'
+            UsersWithoutSurvivingMfa   = & $get 'UsersWithoutSurvivingMfa'
             # How many users that tenant's campaign would target. Narrower than
             # UsersWithoutPasskey, which counts everyone without one: this counts only
             # those who also hold a retiring phone method, so it sizes the actual work.
@@ -1143,7 +1147,7 @@ end {
         'MigrationCandidates', 'Critical', 'High', 'Moderate', 'Low', 'BlockedAtRetirement',
         'BlockedAdminsAtRetirement', 'BlockedFromFeb1', 'BlockedFromJul1', 'GlobalAdminDateComplete',
         'ExternalPhoneOnly', 'PasswordlessCapableInScope',
-        'UsersWithPasskey', 'UsersWithoutPasskey', 'NoPasskeyNonprivileged',
+        'UsersWithPasskey', 'UsersWithoutPasskey', 'UsersWithSurvivingMfa', 'UsersWithoutSurvivingMfa', 'NoPasskeyNonprivileged',
         'CampaignCandidates', 'NoPasskeyPrivilegedOmitted', 'CampaignPrivilegedOmitted',
         'NoPasskeyExternalOmitted', 'CampaignExternalOmitted',
         'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted',

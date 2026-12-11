@@ -416,12 +416,12 @@ Describe 'A default run against a stubbed tenant' {
         (Join-Path $script:OutDir 'assessment.html') | Should -Not -Exist
     }
 
-    It 'writes the trimmed twenty-one-column schema' {
+    It 'writes the trimmed twenty-two-column schema' {
         $columns = @(Import-Csv -LiteralPath $script:CsvPath)[0].PSObject.Properties.Name
         $columns | Should -Be @(
             'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'ExternalUser', 'DisplayName', 'UserPrincipalName',
             'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
-            'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
+            'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'SurvivingMfaMethods', 'PasskeyMethods',
             'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
         )
     }
@@ -622,6 +622,27 @@ Describe 'A default run against a stubbed tenant' {
 
         $inFile | Should -BeLessThan $script:Summary.UsersWithPasskey
         $script:Summary.UsersWithPasskey | Should -Be 3
+    }
+
+    It 'counts who has MFA beyond SMS and voice over every enabled user, unknown apart' {
+        # Report rows in the stub: Authenticator push (three), passkeys (two), a FIDO2 key
+        # and an OATH code hold a surviving method; phone plus email, an office phone, and
+        # two phone-only users do not. Passkey holders are a subset of the surviving count.
+        $script:Summary.UsersWithSurvivingMfa | Should -Be 7
+        $script:Summary.UsersWithoutSurvivingMfa | Should -Be 4
+        $script:Summary.UsersWithSurvivingMfa | Should -BeGreaterOrEqual $script:Summary.UsersWithPasskey
+        ($script:Summary.UsersWithSurvivingMfa + $script:Summary.UsersWithoutSurvivingMfa + $script:Summary.UsersMissingFromReport) |
+            Should -Be $script:Summary.EnabledUsersAssessed
+        $script:StdOut | Should -Match 'MFA beyond SMS and voice'
+        $script:StdOut | Should -Match 'With \+ without \+ unknown = 7 \+ 4 \+ \d+ = \d+ enabled users assessed'
+    }
+
+    It 'fills the column from the same rows the counts are taken from' {
+        foreach ($row in @(Import-Csv -LiteralPath $script:CsvPath)) {
+            if ($row.AllMethodsRegistered -eq '(no row in registration report)') { $row.SurvivingMfaMethods | Should -BeExactly ''; continue }
+            if ($row.PasskeyMethods) { $row.SurvivingMfaMethods | Should -Match ([regex]::Escape(($row.PasskeyMethods -split '; ')[0])) }
+            if ($row.BlockedAtRetirement -eq 'True') { $row.SurvivingMfaMethods | Should -BeExactly '' }
+        }
     }
 
     It 'leaves users with no registration row out of both passkey figures' {

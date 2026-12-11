@@ -32,6 +32,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | [AI client narrative](#ai-client-narrative) | An executive summary drafted by Claude from counts only, with your own API key |
 | [Can they actually move?](#can-they-actually-move) | Whether the destination method is even enabled and in scope for the people being told to move |
 | [Who actually gets stopped](#who-actually-gets-stopped) | The lockout population, which is not the same as the risk bands |
+| [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice) | Per user and per tenant: who holds a method that keeps working, and who does not |
 | [Who has a passkey](#who-has-a-passkey) | Passkey adoption: who has one registered and who does not, and why Windows Hello is not counted |
 | [Coverage](#coverage-who-this-actually-finds) | Exactly who this finds, and who it does not |
 | [Legacy per-user MFA](#legacy-per-user-mfa) | The exposure the modern policy cannot see |
@@ -404,6 +405,7 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `ExternalPhoneOnly` | External users whose only MFA method is a phone. Not in `BlockedAtRetirement`: they cannot register a passkey in the tenant yet. Shown beside the stranded count in the estate report. See [External users are a separate group](#external-users-are-a-separate-group). |
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
+| `UsersWithSurvivingMfa` / `UsersWithoutSurvivingMfa` | Users in that tenant who do, and do not, hold an MFA method beyond SMS and voice, over every enabled user. See [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice). |
 | `NoPasskeyNonprivileged` | Rows in that tenant's `_NoPasskey_Nonprivileged.csv`: known, enabled, in-scope nonprivileged users without a registered passkey. The wider rollout figure. Not everyone without a passkey: privileged users, external users, users missing from the registration report and pattern-excluded users are outside it. |
 | `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The no-passkey exports](#the-no-passkey-exports). |
 | `NoPasskeyPrivilegedOmitted` / `CampaignPrivilegedOmitted` | Privileged users held back from each of those two lists, to be worked by hand. They differ: a privileged user with no phone method is held back from the no-passkey list but was never a campaign candidate. See [Privileged accounts are held back, on purpose](#privileged-accounts-are-held-back-on-purpose). |
@@ -773,6 +775,7 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `Critical` / `High` / `Moderate` / `Low` | Risk-band counts across migration candidates |
 | `PasswordlessCapableInScope` | In-scope users who already have a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption across every enabled user, not just migration candidates. With `UsersMissingFromReport` they sum to `EnabledUsersAssessed`. See [Who has a passkey](#who-has-a-passkey). |
+| `UsersWithSurvivingMfa` / `UsersWithoutSurvivingMfa` | Users who do, and do not, hold an MFA method beyond SMS and voice, across every enabled user. With `UsersMissingFromReport` they sum to `EnabledUsersAssessed`. See [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice). |
 | `CampaignCandidates` | Rows in `_SmsVoiceUsers_NoPasskey.csv`: a phone method registered, no passkey, not excluded. Always equal to the row count of the file `CampaignCandidateListPath` names. See [The no-passkey exports](#the-no-passkey-exports). |
 | `NoPasskeyExternalOmitted` / `CampaignExternalOmitted` | External users held out of `_NoPasskey_Nonprivileged.csv` and `_SmsVoiceUsers_NoPasskey.csv`. `null`, not 0, when privilege discovery was incomplete. |
 | `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** A phone is their only method that satisfies MFA. The number to drive to zero. External users are not in it; they are `ExternalPhoneOnly`. |
@@ -805,6 +808,7 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `PerUserMfaState` | string | `disabled`, `enabled`, or `enforced` from legacy per-user MFA; `(not checked)` if `-SkipLegacyPerUserMfa` was set; `(unreadable)` if Graph would not answer. Always written, so the column never appears and disappears between runs. |
 | `PhoneMethodsRegistered` | string | Semicolon-delimited subset of the retiring methods: `mobilePhone`, `alternateMobilePhone`, `officePhone`, `smsSignIn`, plus the older enum spellings `sms`, `mobileSMS`, `mobileCall`, and `alternateMobileCall`. Both generations are matched, because which one a tenant's report returns is not something to discover on the day. |
 | `AllMethodsRegistered` | string | Every method reported for the user, or `(no row in registration report)` when the report had no data for them. |
+| `SurvivingMfaMethods` | string | Semicolon-delimited subset of `AllMethodsRegistered` that keeps working after the retirement and satisfies MFA on its own, or **blank when the user holds none**. Passkeys appear here too. See [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice). |
 | `PasskeyMethods` | string | Semicolon-delimited subset of `AllMethodsRegistered` that are passkeys, or **blank when the user holds none**. Sort or filter on this column to split the tenant into has-a-passkey and needs-one. Narrower than `IsPasswordlessCapable` on purpose — see [Who has a passkey](#who-has-a-passkey). |
 | `PreferredMethod` | string | What the sign-in prompt defaults to today — a different question from what is merely registered. `(no row in registration report)` mirrors `AllMethodsRegistered`; `None set` means nothing in the classic second-factor list applies (a passkey-only user, typically). See [below](#preferred-method-vs-registered-methods). |
 | `IsPasswordlessCapable` | bool | Reports a passwordless method. This is the mitigating control. |
@@ -813,6 +817,18 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 Eighteen columns, sorted highest risk first, then admins ahead of standard users, then display name.
 
 The registration report also returns `isMfaCapable`, `isMfaRegistered`, and a per-row timestamp. None of them changed what anybody did with the file, so they are not written. Evidence age is still reported once, as `OldestReportRowUtc` in the summary, and a user with no report row is called out in `AllMethodsRegistered` and `PreferredMethod` rather than needing a column of its own.
+
+### Who has MFA beyond SMS and voice
+
+`SurvivingMfaMethods` lists, per user, the registered methods that keep working after the retirement and satisfy MFA on their own. **Blank means none**: the user has only a phone, or no MFA method at all. Filter it non-blank for who already has something else; filter it blank for who to contact.
+
+| Counted | Not counted |
+|---|---|
+| Microsoft Authenticator (push, passwordless), OATH codes (software and hardware), passkeys and FIDO2 keys, Windows Hello for Business, the macOS Platform Credential, certificates, an external MFA provider (`externalAuthMethod`) | SMS and voice (the methods being retired); email, security questions, a Temporary Access Pass and app passwords, which survive but do not satisfy MFA alone; any method name the tool does not recognize, so an unknown spelling never makes a user look covered |
+
+The summary counts both sides over every enabled user: `UsersWithSurvivingMfa + UsersWithoutSurvivingMfa + UsersMissingFromReport = EnabledUsersAssessed`, printed on the console under **MFA beyond SMS and voice** and shown in the HTML report as the "MFA beyond SMS/voice" and "No MFA beyond SMS/voice" cards. `UsersWithoutSurvivingMfa` is wider than `BlockedAtRetirement`: it also holds users with no MFA method at all, and external and pattern-excluded users. For who to act on first, use the action list.
+
+The counts always cover the whole tenant; the CSV carries every user only with `-IncludeUnaffected`. As with passkeys, this is registration, not use.
 
 ### Who has a passkey
 

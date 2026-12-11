@@ -73,8 +73,11 @@ Describe 'Example-MigrationImpact.csv' {
         # external users a later date, and a sort by it is the work order. ExternalUser is
         # the fourth: an external user with only a phone cannot register a passkey here yet,
         # and without the column an imported CSV cannot tell them from the stranded.
+        # SurvivingMfaMethods is the fifth: "who has MFA beyond SMS and voice" is asked of
+        # the file directly, and AllMethodsRegistered answers it only to a reader who knows
+        # which of thirty-odd enum values survive and satisfy MFA alone.
         $columns = $script:Assessment[0].PSObject.Properties.Name
-        $columns.Count | Should -BeLessOrEqual 21
+        $columns.Count | Should -BeLessOrEqual 22
         $columns | Should -Not -Contain 'IsMfaCapable'
         $columns | Should -Not -Contain 'RegistrationReportLastUpdatedUtc'
     }

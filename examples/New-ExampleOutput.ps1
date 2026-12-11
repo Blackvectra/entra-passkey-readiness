@@ -49,6 +49,7 @@ $examplesDir = (Resolve-Path -LiteralPath $OutputDirectory).Path
         'Get-RemediationStep'
         'Test-OnlyPhoneBasedMfa'
         'Get-PasskeyMethodList'
+        'Get-SurvivingMfaMethodList'
         'Get-NoPasskeyCandidate'
         'Split-NoPasskeyCandidate'
         'ConvertTo-SafeHtml'
@@ -104,6 +105,9 @@ $survivingMfaMethods = @(
 # what the published sample says about passkey adoption, and a copy that drifted would
 # publish a figure the tool does not produce.
 $passkeyMethods = (Get-MethodListsFromScript -Path (Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1')).PasskeyMethods
+# Lifted too, and not the transcribed $survivingMfaMethods above: this one decides what the
+# published SurvivingMfaMethods column and its counts say.
+$liftedSurvivingMfaMethods = (Get-MethodListsFromScript -Path (Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1')).SurvivingMfaMethods
 # The campaign file's header, lifted rather than retyped for the same reason: a sample whose
 # columns differ from the tool's is a mapping somebody builds a PSA import against and then
 # finds the wrong data in the wrong field.
@@ -258,6 +262,8 @@ $rows = foreach ($person in $directory) {
         DaysSinceLastSignIn    = $person.SignInAge
         PhoneMethodsRegistered = $phoneList
         AllMethodsRegistered   = ($person.Methods -join '; ')
+        SurvivingMfaMethods    = Get-SurvivingMfaMethodList -MethodsRegistered ([string[]]$person.Methods) `
+            -SurvivingMfaMethods $liftedSurvivingMfaMethods
         PasskeyMethods         = Get-PasskeyMethodList -MethodsRegistered ([string[]]$person.Methods) `
             -PasskeyMethods $passkeyMethods
         # ContainsKey, not a dot: StrictMode Latest throws on a missing hashtable key, and
@@ -326,6 +332,10 @@ $summary = [PSCustomObject][ordered]@{
     UsersWithPasskey           = @($rows | Where-Object { $_.PasskeyMethods }).Count
     UsersWithoutPasskey        = @($rows | Where-Object {
         -not $_.PasskeyMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
+    }).Count
+    UsersWithSurvivingMfa      = @($rows | Where-Object { $_.SurvivingMfaMethods }).Count
+    UsersWithoutSurvivingMfa   = @($rows | Where-Object {
+        -not $_.SurvivingMfaMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
     }).Count
     # Backfilled below, once the campaign list has actually been built, so the sample
     # cannot claim a count its own published CSV does not contain.
