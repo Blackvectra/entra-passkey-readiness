@@ -472,6 +472,18 @@ begin {
             param($v) "BlockedFromJul1 $($v.BlockedFromJul1) should not exceed BlockedAtRetirement $($v.BlockedAtRetirement)."
         }
 
+        # A user in either policy's scope is a migration candidate unless excluded by pattern:
+        # the scope counts run over every enabled row, the candidates over the same rows minus
+        # the excluded ones. So neither scope can exceed the candidates by more than the
+        # exclusions. The scopes overlap, so each is checked alone rather than summed.
+        & $add 'PolicyScope' @('InSmsPolicyScope', 'InVoicePolicyScope', 'UsersExcludedByPattern', 'MigrationCandidates') {
+            param($v)
+            $v.InSmsPolicyScope - $v.UsersExcludedByPattern -le $v.MigrationCandidates -and
+            $v.InVoicePolicyScope - $v.UsersExcludedByPattern -le $v.MigrationCandidates
+        } {
+            param($v) "InSmsPolicyScope $($v.InSmsPolicyScope) and InVoicePolicyScope $($v.InVoicePolicyScope), each minus UsersExcludedByPattern $($v.UsersExcludedByPattern), should not exceed MigrationCandidates $($v.MigrationCandidates)."
+        }
+
         & $add 'Candidates' @('MigrationCandidates', 'EnabledUsersAssessed') {
             param($v) $v.MigrationCandidates -le $v.EnabledUsersAssessed
         } {

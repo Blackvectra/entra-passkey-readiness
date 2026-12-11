@@ -51,7 +51,7 @@ BeforeAll {
             SmsPolicyExclude                 = 'group: Break Glass Accounts'
             VoicePolicyInclude               = ''
             VoicePolicyExclude               = ''
-            InSmsPolicyScope                 = 180
+            InSmsPolicyScope                 = 150
             InVoicePolicyScope               = 0
             UnresolvedPolicyTargets          = 'group 7f1c... (Contoso Board)'
             SmsSignInEnabledFor              = 'group: All Staff (Sydney)'
@@ -419,6 +419,22 @@ Describe 'Get-NarrativeDataCheck' {
     It 'carries the later-date count, and reports it as not checked when the assessment could not tell' {
         $script:AllowedFields | Should -Contain 'BlockedFromJul1'
         (Get-CheckFor @{ BlockedFromJul1 = $null } 'BlockedLater').Result | Should -Be 'not checked'
+    }
+
+    It 'fails when a policy scope holds more people than the candidates and pattern exclusions explain' {
+        # Every in-scope user is a candidate unless excluded by pattern. A live narrative run
+        # caught 180 in SMS scope against 150 candidates and 3 exclusions in the model's own
+        # notes; this check is what should have caught it first.
+        $check = Get-CheckFor @{ InSmsPolicyScope = 180; MigrationCandidates = 150; UsersExcludedByPattern = 3 } 'PolicyScope'
+        $check.Result | Should -Be 'failed'
+        $check.Detail | Should -Match '180' -Because 'the technician needs the figures that disagree'
+        (Get-CheckFor @{ InVoicePolicyScope = 154; MigrationCandidates = 150; UsersExcludedByPattern = 3 } 'PolicyScope').Result |
+            Should -Be 'failed' -Because 'the voice scope obeys the same rule'
+    }
+
+    It 'passes a policy scope larger than the candidates by no more than the pattern exclusions' {
+        (Get-CheckFor @{ InSmsPolicyScope = 153; InVoicePolicyScope = 153; MigrationCandidates = 150; UsersExcludedByPattern = 3 } 'PolicyScope').Result |
+            Should -Be 'passed'
     }
 
     It 'fails when more people are blocked than are candidates' {
