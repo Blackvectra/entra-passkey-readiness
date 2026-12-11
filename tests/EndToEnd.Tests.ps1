@@ -1018,10 +1018,10 @@ Describe 'A run with no -OutputPath' {
     }
 
     It 'writes under reports\<tenant>\, which .gitignore excludes wholesale' {
-        # The file is dated by the run's UTC date, read here from the run itself: the local
-        # date from Get-Date is a day behind it on an evening west of UTC, and either clock
-        # can cross midnight between the run and this assertion.
-        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).UtcDateTime.ToString('yyyy-MM-dd')
+        # The file is dated by the run's local date, read here from the run itself: the clock
+        # can cross midnight between the run and this assertion. The child inherits this
+        # process's zone, so its local date and ours agree for the same instant.
+        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).LocalDateTime.ToString('yyyy-MM-dd')
         $expected = Join-Path $script:DefaultReportsDir ('{0}_{1}.csv' -f $script:DefaultLabel, $runDay)
         $expected | Should -Exist
         $script:DefaultSummary.OutputPath | Should -Be (Resolve-Path -LiteralPath $expected).Path
@@ -1032,7 +1032,7 @@ Describe 'A run with no -OutputPath' {
     }
 
     It 'still writes the action list beside it' {
-        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).UtcDateTime.ToString('yyyy-MM-dd')
+        $runDay = ([datetimeoffset]$script:DefaultSummary.AssessmentTimeUtc).LocalDateTime.ToString('yyyy-MM-dd')
         (Join-Path $script:DefaultReportsDir ('{0}_{1}_ActionList.csv' -f $script:DefaultLabel, $runDay)) | Should -Exist
     }
 }

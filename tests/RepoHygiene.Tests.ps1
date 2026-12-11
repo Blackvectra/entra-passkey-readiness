@@ -384,6 +384,105 @@ Describe 'Line endings and file modes survive a commit' {
     }
 }
 
+Describe 'Functions take the clock as a parameter' {
+    # The deadlines are hardcoded and the wording branches on them, so a function that reads
+    # the clock in its body changes what it says on the day a deadline passes, with no commit
+    # to blame. New-TicketExport did: the published sample tickets and a test would both have
+    # changed on 2027-02-01. A function takes -Now with the clock as the parameter's default,
+    # and the caller passes the assessment's time. Reads at the top level of a script, where
+    # the run's time is decided once, and in param-block defaults are allowed. Found by AST,
+    # so a comment naming the pattern does not trip it.
+
+    BeforeAll {
+        $script:FindClockReads = {
+            param([System.Management.Automation.Language.Ast]$Ast)
+            $Ast.FindAll({
+                    param($node)
+                    $isClock = $false
+                    if ($node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Get-Date') {
+                        # Get-Date with a date to format or convert is not a clock read; one
+                        # with no date, or only -Format/-UFormat and the like, is.
+                        $rest = @($node.CommandElements | Select-Object -Skip 1)
+                        $givenDate = $false
+                        for ($i = 0; $i -lt $rest.Count; $i++) {
+                            $element = $rest[$i]
+                            if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+                                if ($element.ParameterName -eq 'Date') { $givenDate = $true }
+                                elseif ($null -eq $element.Argument -and $element.ParameterName -ne 'AsUTC') { $i++ }
+                            }
+                            else { $givenDate = $true }
+                        }
+                        $isClock = -not $givenDate
+                    }
+                    elseif ($node -is [System.Management.Automation.Language.MemberExpressionAst] -and $node.Static -and
+                        $node.Expression -is [System.Management.Automation.Language.TypeExpressionAst] -and
+                        $node.Expression.TypeName.FullName -in @('datetime', 'System.DateTime', 'datetimeoffset', 'System.DateTimeOffset') -and
+                        $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                        $node.Member.Value -in @('Now', 'UtcNow', 'Today')) {
+                        $isClock = $true
+                    }
+                    if (-not $isClock) { return $false }
+                    for ($parent = $node.Parent; $parent; $parent = $parent.Parent) {
+                        if ($parent -is [System.Management.Automation.Language.ParamBlockAst]) { return $false }
+                        if ($parent -is [System.Management.Automation.Language.FunctionDefinitionAst]) { return $true }
+                    }
+                    return $false
+                }, $true)
+        }
+
+        # path|function -> why reading the clock there is the point, not a date decision.
+        $script:ClockAllowed = @{
+            'Get-EntraSmsVoiceMigrationImpact.ps1|Save-TicketHistory' = 'stamps when the history file was written; nothing branches on it'
+        }
+    }
+
+    It 'recognizes the pattern it bans' {
+        # Without this, a detector that matches nothing would pass every script.
+        $sample = [System.Management.Automation.Language.Parser]::ParseInput(@'
+function Read-Clock {
+    param([datetime]$Now = (Get-Date), [datetime]$Utc = [datetime]::UtcNow)
+    $a = Get-Date
+    $b = Get-Date -Format 'yyyy'
+    $c = [datetime]::Now
+    $d = [DateTimeOffset]::UtcNow
+    $e = [datetime]::Today
+    $f = Get-Date -Date $Now -Format 'yyyy'
+    $g = Get-Date $Now
+    $h = [datetime]::MinValue
+}
+$top = Get-Date
+'@, [ref]$null, [ref]$null)
+        @(& $script:FindClockReads $sample).Count | Should -Be 5
+    }
+
+    It 'finds no function that reads the clock in its body' {
+        $hits = foreach ($path in @(git -C $script:RepoRoot ls-files -- '*.ps1' | Where-Object { $_ -notlike 'tests/*' })) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                (Join-Path $script:RepoRoot $path), [ref]$null, [ref]$null)
+            foreach ($node in & $script:FindClockReads $ast) {
+                $function = $node.Parent
+                while ($function -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $function = $function.Parent }
+                if (-not $script:ClockAllowed.ContainsKey("$path|$($function.Name)")) {
+                    "${path}:$($node.Extent.StartLineNumber) ($($function.Name))"
+                }
+            }
+        }
+        $hits | Should -BeNullOrEmpty -Because 'take -Now with the clock as its default, and pass the assessment time from the caller'
+    }
+
+    It 'allows nothing that no longer reads the clock' {
+        # An allowlist entry outliving its reason would quietly excuse the next read there.
+        foreach ($key in $script:ClockAllowed.Keys) {
+            $path, $name = $key -split '\|', 2
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                (Join-Path $script:RepoRoot $path), [ref]$null, [ref]$null)
+            $function = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+            $function | Should -Not -BeNullOrEmpty -Because "$key is on the allowlist"
+            @(& $script:FindClockReads $function).Count | Should -BeGreaterThan 0 -Because "$key is allowlisted to read the clock"
+        }
+    }
+}
+
 Describe 'Day counts are never rounded from TotalDays' {
     # [int] on a fractional TotalDays rounds to the nearest whole day, so the answer depends on
     # the time of day the script runs. It shipped twice: the retirement countdown read 52 days

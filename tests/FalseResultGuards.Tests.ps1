@@ -359,6 +359,12 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
 
         $script:TicketDir = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('n'))
         New-Item -ItemType Directory -Path $script:TicketDir | Out-Null
+
+        # A fixed clock either side of each deadline. These tests once read the wall clock,
+        # so the wording they checked changed under them on 2026-09-01 with no commit.
+        $script:BeforeNudge = [datetime]::new(2026, 8, 17, 9, 0, 0, [System.DateTimeKind]::Local)
+        $script:BeforeCutoff = [datetime]::new(2026, 12, 11, 9, 0, 0, [System.DateTimeKind]::Local)
+        $script:AfterCutoff = [datetime]::new(2027, 2, 15, 9, 0, 0, [System.DateTimeKind]::Local)
     }
 
     AfterAll { Remove-Item -LiteralPath $script:TicketDir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -370,7 +376,7 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             New-HighRow -Name 'Zoe' -Blocked $true
         )
         $path = Join-Path $script:TicketDir 'one-slot_Tickets.csv'
-        $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 1 -History @{} -SkipAclHardening
+        $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 1 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
         $tickets = @(Import-Csv -LiteralPath $path)
 
         $individual = @($tickets | Where-Object { $_.ContactEmail })
@@ -385,7 +391,7 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             New-HighRow -Name 'Yusuf' -Blocked $true
         )
         $path = Join-Path $script:TicketDir 'overflow_Tickets.csv'
-        $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 1 -History @{} -SkipAclHardening
+        $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 1 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
         $bulk = @(Import-Csv -LiteralPath $path | Where-Object { -not $_.ContactEmail -and $_.Risk -eq 'High' })
 
         $bulk.Count | Should -Be 1
@@ -403,22 +409,79 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             New-HighRow -Name 'Bea' -Blocked $false
         )
         $path = Join-Path $script:TicketDir 'safe_Tickets.csv'
-        $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 1 -History @{} -SkipAclHardening
+        $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 1 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
         $bulk = @(Import-Csv -LiteralPath $path | Where-Object { -not $_.ContactEmail -and $_.Risk -eq 'High' })
         $bulk[0].Description | Should -Match 'None of these is stopped at sign-in'
     }
 
-    It 'does not tell the reader to wait for a date that has passed' {
-        $rows = @(New-HighRow -Name 'Aaron' -Blocked $false; New-HighRow -Name 'Bea' -Blocked $false)
-        $path = Join-Path $script:TicketDir 'date_Tickets.csv'
-        $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 1 -History @{} -SkipAclHardening
-        $bulk = @(Import-Csv -LiteralPath $path | Where-Object { -not $_.ContactEmail -and $_.Risk -eq 'High' })
-        # New-TicketExport reads the wall clock; the wording is asserted against today.
-        if ((Get-Date) -lt [datetime]'2026-09-01') {
-            $bulk[0].Description | Should -Match 'rather than waiting for the Microsoft-managed default'
-        } else {
-            $bulk[0].Description | Should -Match 'has been in effect since 2026-09-01'
-            $bulk[0].Description | Should -Not -Match 'rather than waiting'
+    Context 'dated by -Now, not by the wall clock' {
+        BeforeAll {
+            function Get-TicketsAt {
+                param([datetime]$At, [string]$Name)
+                $critical = New-HighRow -Name 'Root' -Blocked $true -Admin $true
+                $critical.Risk = 'Critical'
+                $moderate = New-HighRow -Name 'Mo' -Blocked $false
+                $moderate.Risk = 'Moderate'
+                $rows = @(
+                    $critical
+                    $moderate
+                    New-HighRow -Name 'Aaron' -Blocked $false
+                    New-HighRow -Name 'Zoe' -Blocked $true
+                    New-HighRow -Name 'Yusuf' -Blocked $true
+                )
+                $path = Join-Path $script:TicketDir "${Name}_Tickets.csv"
+                $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 2 -History @{} -SkipAclHardening -Now $At
+                $tickets = @(Import-Csv -LiteralPath $path)
+                [PSCustomObject]@{
+                    Critical = @($tickets | Where-Object Risk -eq 'Critical')[0]
+                    Bulk     = @($tickets | Where-Object { -not $_.ContactEmail -and $_.Risk -eq 'High' })[0]
+                    Moderate = @($tickets | Where-Object Risk -eq 'Moderate')[0]
+                    All      = $tickets
+                }
+            }
+        }
+
+        It 'works to the nudge before 2026-09-01' {
+            $t = Get-TicketsAt -At $script:BeforeNudge -Name 'before-nudge'
+            $t.Critical.DueDate | Should -Be '2026-09-01'
+            $t.Bulk.Description | Should -Match 'rather than waiting for the Microsoft-managed default'
+            $t.Moderate.DueDate | Should -Be '2027-02-01'
+        }
+
+        It 'works to the cutoff between the two dates, without telling anyone to wait for the nudge' {
+            $t = Get-TicketsAt -At $script:BeforeCutoff -Name 'before-cutoff'
+            $t.Critical.DueDate | Should -Be '2027-02-01'
+            $t.Critical.Description | Should -Match 'is retired on 2027-02-01 this account cannot satisfy MFA'
+            $t.Bulk.Description | Should -Match 'has been in effect since 2026-09-01'
+            $t.Bulk.Description | Should -Not -Match 'rather than waiting'
+            $t.Bulk.Description | Should -Match 'are stopped at sign-in on 2027-02-01'
+            $t.Moderate.DueDate | Should -Be '2027-02-01'
+        }
+
+        It 'is due on the day it is raised after 2027-02-01, never on a date already gone by' {
+            # A ticket due in the past lands in the PSA overdue on arrival.
+            $t = Get-TicketsAt -At $script:AfterCutoff -Name 'after-cutoff'
+            foreach ($ticket in $t.All) {
+                $ticket.DueDate | Should -Be '2027-02-15' -Because "$($ticket.Summary) was raised on 2027-02-15"
+            }
+        }
+
+        It 'describes the retirement as past after 2027-02-01' {
+            $t = Get-TicketsAt -At $script:AfterCutoff -Name 'after-cutoff-wording'
+            $t.Critical.Description | Should -Match 'was retired on 2027-02-01'
+            $t.Critical.Description | Should -Not -Match 'is retired on 2027-02-01|will\s+be blocked'
+            $t.Bulk.Description | Should -Match 'have been stopped at sign-in since 2027-02-01'
+            $t.Bulk.Description | Should -Not -Match 'are stopped at sign-in on 2027-02-01'
+        }
+
+        It 'dates a UTC instant by the local day it falls on, as the output file is' {
+            # The script passes its UTC start time. 23:30 UTC on 31 January is already
+            # 1 February east of UTC and still 31 January west of it.
+            $instant = [datetime]::new(2027, 1, 31, 23, 30, 0, [System.DateTimeKind]::Utc)
+            $localDay = $instant.ToLocalTime().Date
+            $t = Get-TicketsAt -At $instant -Name 'utc-instant'
+            $expected = if ($localDay -ge [datetime]'2027-02-01') { $localDay.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture) } else { '2027-02-01' }
+            $t.Critical.DueDate | Should -Be $expected
         }
     }
 }

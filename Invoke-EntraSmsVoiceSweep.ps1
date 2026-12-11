@@ -481,7 +481,10 @@ begin {
     }
 
 
-    $runStamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    # One reading of the clock for the whole sweep: the file stamp and the date-dependent
+    # advice at the end describe the same moment, even for a sweep that runs past midnight.
+    $sweepStart = Get-Date
+    $runStamp = $sweepStart.ToString('yyyyMMdd_HHmmss', [cultureinfo]::InvariantCulture)
     $targets = [System.Collections.Generic.List[object]]::new()
 
     if ($PSCmdlet.ParameterSetName -eq 'TenantList') {
@@ -1194,12 +1197,16 @@ end {
     # Told operators to act "before then" about a date already gone by, on every run, for
     # as long as the tool kept being used. The advice inverts once the date passes: before
     # it, moving users out of scope prevents the nudge; after it, the nudge has already
-    # fired and the only remaining deadline is the hard cutoff.
-    if ((Get-Date) -lt [datetime]'2026-09-01') {
+    # fired and the only remaining deadline is the hard cutoff. Once that passes too, there
+    # is no deadline left to name: anyone still counted as blocked is stopped today.
+    if ($sweepStart -lt [datetime]'2026-09-01') {
         Write-Host '2026-09-01 is the auto-enablement date. Move users out of SMS/voice AMP scope before then to prevent it.' -ForegroundColor Yellow
     }
-    else {
+    elseif ($sweepStart -lt [datetime]'2027-02-01') {
         Write-Host 'Passkey auto-enablement began on 2026-09-01: in-scope users are already being nudged to register. 2027-02-01 is the hard cutoff.' -ForegroundColor Yellow
+    }
+    else {
+        Write-Host 'Microsoft-provided SMS and voice delivery was retired on 2027-02-01. Users counted as blocked at retirement cannot satisfy MFA with a phone today: work them first.' -ForegroundColor Yellow
     }
     Write-Host 'No tenant settings were changed.' -ForegroundColor Green
 

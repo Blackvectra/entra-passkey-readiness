@@ -272,7 +272,7 @@ reports\Contoso\Contoso_2026-08-18_ActionList.csv
 
 Both open straight into Excel. Values that would otherwise be read as formulas are neutralized on the way out, so a display name beginning `=` cannot execute when somebody opens the file.
 
-The folder name comes from `-CustomerName` when you pass it, the domain of the account you signed in with if you don't, and the tenant's GUID as a last resort. Running five clients back to back produces five folders you can tell apart at a glance, not five files distinguishable only by a timestamp. A re-run the same day overwrites that day's files; different days sit side by side. Pass `-CustomerName "Contoso Manufacturing"` when the sign-in domain does not read as the client's name:
+The folder name comes from `-CustomerName` when you pass it, the domain of the account you signed in with if you don't, and the tenant's GUID as a last resort. Running five clients back to back produces five folders you can tell apart at a glance, not five files distinguishable only by a timestamp. A re-run the same day overwrites that day's files; different days sit side by side. The date is the operator's local date, so an evening correction run west of UTC replaces that morning's files rather than landing under tomorrow's date. Pass `-CustomerName "Contoso Manufacturing"` when the sign-in domain does not read as the client's name:
 
 ```powershell
 .\Get-EntraSmsVoiceMigrationImpact.ps1 -CustomerName "Contoso Manufacturing"
@@ -651,7 +651,7 @@ That `Next step` line is the same string as the `NextStep` CSV column and the ne
 
 Every remediation sequence registers the new method before removing the phone method, because doing it in the other order creates the lockout you are trying to prevent. That ordering is enforced by a test across every risk band, not just written down.
 
-Due dates target 2026-09-01 while that date is still ahead, then fall back to 2027-02-01.
+Due dates target 2026-09-01 while that date is still ahead, then 2027-02-01. A run after 2027-02-01 has no deadline left to work to, so its tickets are due the day they are raised, and their wording describes the retirement as past. Dates are taken from the assessment's own time, not the moment the file is written.
 
 See [examples/Example-Tickets.csv](examples/Example-Tickets.csv) for a sample built from fictional data. Test your import mapping against it before running against a real tenant.
 

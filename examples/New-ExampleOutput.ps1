@@ -19,18 +19,28 @@
     Run it after any change to the risk model, the remediation text, or the CSV schema.
     tests/Samples.Tests.ps1 checks the results agree with each other and with the script.
 
+.PARAMETER OutputDirectory
+    Where to write the samples. Defaults to examples/ itself, which is what regenerating
+    them means. tests/Samples.Tests.ps1 points it at a scratch folder and compares the
+    result with the committed files, so running the suite never rewrites tracked files.
+
 .EXAMPLE
     ./examples/New-ExampleOutput.ps1
 #>
 
 [CmdletBinding()]
-param()
+param(
+    [ValidateNotNullOrEmpty()][string]$OutputDirectory = $PSScriptRoot
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$examplesDir = $PSScriptRoot
+if (-not (Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
+    throw "OutputDirectory '$OutputDirectory' does not exist."
+}
+$examplesDir = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
 . (Join-Path $repoRoot 'tests/TestHelpers.ps1')
 . (Import-ScriptFunction -Path (Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1') -Name @(
@@ -42,6 +52,7 @@ $examplesDir = $PSScriptRoot
         'Get-NoPasskeyCandidate'
         'ConvertTo-SafeHtml'
         'Get-MfaEnforcementStatement'
+        'Get-RetirementWording'
         'Get-ExecutiveSummary'
         'New-HtmlReport'
         'Test-RowFlag'
@@ -371,7 +382,10 @@ $summary | Add-Member -NotePropertyName PrivilegeDiscoveryComplete -NoteProperty
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryGaps -NotePropertyValue ''
 
 $ticketPath = Join-Path $examplesDir 'Example-Tickets.csv'
-$null = New-TicketExport -Rows $rows -Path $ticketPath -Customer $customer -MaxIndividual 50 -History @{} -SkipAclHardening
+# Dated by the sample's own assessment time, so the due dates and wording do not change
+# on their own when a deadline passes and break the reproducibility test with no commit.
+$null = New-TicketExport -Rows $rows -Path $ticketPath -Customer $customer -MaxIndividual 50 -History @{} -SkipAclHardening `
+    -Now ([datetime]$sampleAssessmentTimeUtc)
 
 $reportPath = Join-Path $examplesDir 'Example-Report.html'
 $null = New-HtmlReport -Summary $summary -Rows $rows -Path $reportPath -Customer $customer -SkipAclHardening

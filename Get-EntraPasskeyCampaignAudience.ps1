@@ -370,8 +370,15 @@ function Get-DefaultOutputPath {
     }
     if (-not $label) { $label = $TenantGuid }
 
+    # Dated by the operator's own calendar day, not the UTC one. A run at 18:30 in Chicago
+    # is a 00:30 UTC run the next day; naming it for tomorrow put an evening correction run
+    # beside the morning's file instead of replacing it, and dated a ticket attachment a
+    # day the operator had not reached yet. A UTC instant is converted here so callers can
+    # keep passing the run's UTC start time; anything else is taken as already local.
+    $day = if ($RunDate.Kind -eq [System.DateTimeKind]::Utc) { $RunDate.ToLocalTime() } else { $RunDate }
+
     $folder = Join-Path -Path $BaseDirectory -ChildPath (Join-Path 'reports' $label)
-    return Join-Path -Path $folder -ChildPath ('{0}_{1:yyyy-MM-dd}.csv' -f $label, $RunDate)
+    return Join-Path -Path $folder -ChildPath ('{0}_{1:yyyy-MM-dd}.csv' -f $label, $day)
 }
 
 function Invoke-GraphGet {

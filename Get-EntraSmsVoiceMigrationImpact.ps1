@@ -522,8 +522,15 @@ function Get-DefaultOutputPath {
     }
     if (-not $label) { $label = $TenantGuid }
 
+    # Dated by the operator's own calendar day, not the UTC one. A run at 18:30 in Chicago
+    # is a 00:30 UTC run the next day; naming it for tomorrow put an evening correction run
+    # beside the morning's file instead of replacing it, and dated a ticket attachment a
+    # day the operator had not reached yet. A UTC instant is converted here so callers can
+    # keep passing the run's UTC start time; anything else is taken as already local.
+    $day = if ($RunDate.Kind -eq [System.DateTimeKind]::Utc) { $RunDate.ToLocalTime() } else { $RunDate }
+
     $folder = Join-Path -Path $BaseDirectory -ChildPath (Join-Path 'reports' $label)
-    return Join-Path -Path $folder -ChildPath ('{0}_{1:yyyy-MM-dd}.csv' -f $label, $RunDate)
+    return Join-Path -Path $folder -ChildPath ('{0}_{1:yyyy-MM-dd}.csv' -f $label, $day)
 }
 
 function Connect-AssessmentGraph {
@@ -1903,6 +1910,66 @@ function Get-MfaEnforcementStatement {
     }
 }
 
+function Get-RetirementWording {
+    # Every sentence outside the ticket bodies that names the 2027-02-01 retirement, in
+    # the tense the run's date calls for. Written once in the future tense, these went on
+    # warning about a date already gone by on every run after it: "lose their sign-in on
+    # 2027-02-01" printed in March tells the operator something is still avoidable when it
+    # is happening. One function so the console and the report cannot disagree about which
+    # side of the date the run is on, and so both tenses have a test.
+    #
+    # After the date: Microsoft Learn says a user whose only MFA method is a phone can no
+    # longer satisfy MFA and meets a mandatory registration prompt
+    # (docs/Microsoft-Migration-Background.md). A tenant running its own telephony provider
+    # still delivers SMS and voice, so nothing here says the phone stopped working outright.
+    param(
+        # The run's time. A UTC instant is read on the operator's calendar, as the output
+        # file is dated.
+        [Parameter(Mandatory)][datetime]$Now
+    )
+
+    $day = if ($Now.Kind -eq [System.DateTimeKind]::Utc) { $Now.ToLocalTime().Date } else { $Now.Date }
+    $passed = $day -ge [datetime]'2027-02-01'
+
+    if ($passed) {
+        return [PSCustomObject]@{
+            Passed            = $true
+            BlockedLine       = 'are stopped at sign-in now: Microsoft-provided SMS and voice were retired on 2027-02-01, and a phone is their only method that satisfies MFA.'
+            NobodyBlockedLine = 'Nobody is stopped at sign-in by the 2027-02-01 retirement: no user holds a phone as their only method that satisfies MFA.'
+            DefaultPromptLine = 'Microsoft-provided SMS and voice were retired on 2027-02-01, so unless this tenant runs its own telephony provider that default prompt no longer arrives. Have them set a different default in Security Info.'
+            SsprLine          = 'The retirement covers SSPR too: since 2027-02-01 a user whose only reset method is a phone has no self-service reset.'
+            StrengthLine      = 'Any CA policy using these has locked its users out since 2027-02-01.'
+            TimelineLine      = '2027-02-01  SMS and voice retired - in effect. No opt-out.'
+            SummaryStopped    = 'These accounts have been stopped since 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in.'
+            SummaryUrgency    = 'Driving this number to zero is no longer prevention but recovery: each of these users is locked out until the registration is done.'
+            SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in by the retirement that took effect on 1 February 2027. The population below still needs migrating, but nobody is locked out by it.'
+            StoppedHeading    = 'Stopped at sign-in since 1 February 2027'
+            DefaultPromptNote = 'not locked out, but unless this tenant runs its own telephony provider that default prompt stopped arriving on 2027-02-01; have them change it'
+            HeadlineStopped   = 'Since the retirement, at their next sign-in they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero.'
+            HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in by the retirement. The migration below still needs doing, but nobody is locked out by it.'
+            RetirementTile    = 'Microsoft-provided SMS and voice delivery was retired. No opt-out. It was also the deadline to have a customer-managed telecom provider configured.'
+        }
+    }
+
+    return [PSCustomObject]@{
+        Passed            = $false
+        BlockedLine       = 'lose their sign-in on 2027-02-01. A phone is their only method that satisfies MFA.'
+        NobodyBlockedLine = 'Nobody loses their sign-in on 2027-02-01: no user holds a phone as their only method that satisfies MFA.'
+        DefaultPromptLine = 'Have them set a different default in Security Info before 2027-02-01, or expect a confused support call that day instead of a lockout.'
+        SsprLine          = 'The retirement covers SSPR too: a user whose only reset method is a phone loses self-service reset on 2027-02-01.'
+        StrengthLine      = 'Any CA policy using these locks its users out on 2027-02-01.'
+        TimelineLine      = '2027-02-01  SMS and voice retired. No opt-out.'
+        SummaryStopped    = 'These are the accounts that stop working on 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in.'
+        SummaryUrgency    = 'Driving this number to zero before the date is the whole job; the other counts describe how much campaign work stands between here and that.'
+        SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in on 1 February 2027. The population below still needs migrating, but the immediate lockout risk is clear.'
+        StoppedHeading    = 'Stopped at sign-in on 1 February 2027'
+        DefaultPromptNote = 'not locked out, but the prompt they see today disappears on 2027-02-01 unless they change their default first'
+        HeadlineStopped   = 'At their next sign-in after the retirement they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero before the date.'
+        HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in on the retirement date. The migration below still needs doing, but the immediate lockout risk is clear.'
+        RetirementTile    = 'Microsoft-provided SMS and voice delivery is retired. No opt-out. Also the deadline to have a customer-managed telecom provider configured.'
+    }
+}
+
 function Get-ExecutiveSummary {
     # Prose, generated from the same numbers as the cards. A client report that only
     # shows counts makes the reader do the interpretation, and the interpretation is the
@@ -1914,8 +1981,14 @@ function Get-ExecutiveSummary {
         # summary, because InSmsPolicyScope and InVoicePolicyScope overlap: a user
         # targeted by both methods appears in both counts, and adding them together
         # reports more users in scope than the tenant has.
-        [Parameter(Mandatory)][int]$InScopeCount
+        [Parameter(Mandatory)][int]$InScopeCount,
+
+        # The assessment time, which decides the tense of every sentence about the
+        # retirement. New-HtmlReport passes the time it measures its countdowns from.
+        [datetime]$Now = (Get-Date)
     )
+
+    $wording = Get-RetirementWording -Now $Now
 
     $asInt = {
         param($value)
@@ -1970,15 +2043,15 @@ function Get-ExecutiveSummary {
     $stoppedAdmins = & $asInt (Get-PropertyValue $Summary 'BlockedAdminsAtRetirement')
 
     if ($stopped -gt 0) {
-        $sentence = "Of those, $stopped hold a phone number as their only method that satisfies MFA. These are the accounts that stop working on 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in."
+        $sentence = "Of those, $stopped hold a phone number as their only method that satisfies MFA. $($wording.SummaryStopped)"
         if ($stoppedAdmins -gt 0) {
             $sentence += " $stoppedAdmins of them are privileged."
         }
         $paragraphs.Add($sentence)
-        $paragraphs.Add('Anyone who cannot complete that registration at the moment they are stopped -- no compatible device to hand, signing in from a shared terminal, or on the phone to the help desk from an airport -- is unable to work until they can. Driving this number to zero before the date is the whole job; the other counts describe how much campaign work stands between here and that.')
+        $paragraphs.Add("Anyone who cannot complete that registration at the moment they are stopped -- no compatible device to hand, signing in from a shared terminal, or on the phone to the help desk from an airport -- is unable to work until they can. $($wording.SummaryUrgency)")
     }
     elseif ($candidates -gt 0) {
-        $paragraphs.Add('No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in on 1 February 2027. The population below still needs migrating, but the immediate lockout risk is clear.')
+        $paragraphs.Add($wording.SummaryNobody)
     }
 
     if ($critical -gt 0) {
@@ -2013,7 +2086,11 @@ function New-HtmlReport {
         # helpers are lifted into tests and into examples/New-ExampleOutput.ps1, where an
         # ambient read is a variable nobody can see being consulted -- and static analysis
         # flags it as dead in the caller, which is how it reached CI twice.
-        [switch]$SkipAclHardening
+        [switch]$SkipAclHardening,
+
+        # Used only for a summary that carries no AssessmentTimeUtc (one from an older
+        # export); the assessment's own time always wins when it is there.
+        [datetime]$Now = (Get-Date)
     )
 
     # An absent field on a summary from an older export must render as "not available",
@@ -2030,7 +2107,8 @@ function New-HtmlReport {
     # published sample produces no diff and nobody learns to skip regenerating it.
     $now = if ($Summary.PSObject.Properties['AssessmentTimeUtc'] -and $Summary.AssessmentTimeUtc) {
         ([datetime]$Summary.AssessmentTimeUtc).ToLocalTime()
-    } else { Get-Date }
+    } else { $Now }
+    $wording = Get-RetirementWording -Now $now
 
     $autoEnableDate = [datetime]'2026-09-01'
     $retirementDate = [datetime]'2027-02-01'
@@ -2086,7 +2164,7 @@ function New-HtmlReport {
     # quietly depressed by users the operator had asked the report to ignore.
     $inScopeCount = @($Rows | Where-Object { ($_.InSmsPolicyScope -or $_.InVoicePolicyScope) -and $_.Risk -ne 'Excluded' }).Count
 
-    $summaryParagraphs = Get-ExecutiveSummary -Summary $Summary -InScopeCount $inScopeCount
+    $summaryParagraphs = Get-ExecutiveSummary -Summary $Summary -InScopeCount $inScopeCount -Now $now
     $summaryHtml = ($summaryParagraphs | ForEach-Object { "<p>$(ConvertTo-SafeHtml $_)</p>" }) -join "`n"
 
     # Proportional bar across the four bands. Pure CSS widths computed here, because the
@@ -2414,17 +2492,17 @@ $summaryHtml
 
 <div class="clock">
 <div><div class="d">$autoEnableCount</div><div class="t"><strong>1 September 2026</strong> &mdash; $autoEnableText</div></div>
-<div><div class="d">$retirementCount</div><div class="t"><strong>1 February 2027</strong> &mdash; Microsoft-provided SMS and voice delivery is retired. No opt-out. Also the deadline to have a customer-managed telecom provider configured.</div></div>
+<div><div class="d">$retirementCount</div><div class="t"><strong>1 February 2027</strong> &mdash; $($wording.RetirementTile)</div></div>
 </div>
 
-<h2>Stopped at sign-in on 1 February 2027</h2>
+<h2>$($wording.StoppedHeading)</h2>
 <div class="headline $(if ($blockedAtRetirement -gt 0) { 'bad' } else { 'good' })">
 <div class="hn">$blockedAtRetirement</div>
 <div class="ht">
 $(if ($blockedAtRetirement -gt 0) {
-"user$(if ($blockedAtRetirement -ne 1) { 's' }) hold a phone number as their only method that satisfies MFA. At their next sign-in after the retirement they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero before the date."
+"user$(if ($blockedAtRetirement -ne 1) { 's' }) hold a phone number as their only method that satisfies MFA. $($wording.HeadlineStopped)"
 } else {
-'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in on the retirement date. The migration below still needs doing, but the immediate lockout risk is clear.'
+$wording.HeadlineNobody
 })
 </div>
 </div>
@@ -2493,7 +2571,7 @@ $(
 <dt>Users in voice scope</dt><dd>$(ConvertTo-SafeHtml $Summary.InVoicePolicyScope)</dd>
 <dt>Oldest report row</dt><dd>$(ConvertTo-SafeHtml $Summary.OldestReportRowUtc) &mdash; the registration report lags live directory state, so this is the age of the evidence</dd>
 <dt>Users missing from report</dt><dd>$(ConvertTo-SafeHtml $Summary.UsersMissingFromReport)</dd>
-<dt>Still default to SMS/voice at sign-in</dt><dd>$(ConvertTo-SafeHtml $Summary.UsersDefaultingToPhonePrompt) &mdash; not locked out, but the prompt they see today disappears on 2027-02-01 unless they change their default first</dd>
+<dt>Still default to SMS/voice at sign-in</dt><dd>$(ConvertTo-SafeHtml $Summary.UsersDefaultingToPhonePrompt) &mdash; $($wording.DefaultPromptNote)</dd>
 </dl>
 
 <h2>Actionable findings ($($actionable.Count))</h2>
@@ -3085,16 +3163,28 @@ function New-TicketExport {
         [AllowEmptyCollection()][hashtable]$History = @{},
 
         # Forwarded to Export-AssessmentCsv, which writes the ticket file.
-        [switch]$SkipAclHardening
+        [switch]$SkipAclHardening,
+
+        # The moment the tickets are written for. The caller passes the assessment's start
+        # time, so the due dates and wording describe the run rather than whenever this
+        # function happens to execute, and the published sample does not change on its own
+        # when a deadline passes.
+        [datetime]$Now = (Get-Date)
     )
 
-    $today = Get-Date
+    # The operator's calendar day, as the output file is named.
+    $today = if ($Now.Kind -eq [System.DateTimeKind]::Utc) { $Now.ToLocalTime().Date } else { $Now.Date }
     $autoEnable = [datetime]'2026-09-01'
     $retirement = [datetime]'2027-02-01'
+    $retirementPassed = $today -ge $retirement
 
     # Work to the next deadline that has not passed. Before September the pressure is the
-    # nudge and the chance to avoid it; after it, the pressure is the hard cutoff.
-    $primaryDeadline = if ($today -lt $autoEnable) { $autoEnable } else { $retirement }
+    # nudge and the chance to avoid it; after it, the pressure is the hard cutoff. After
+    # the cutoff there is no deadline left to work to: a ticket due on a date already gone
+    # by lands in the PSA overdue on arrival and looks like a missed SLA, so it is due on
+    # the day it is raised instead.
+    $primaryDeadline = if ($today -lt $autoEnable) { $autoEnable } elseif (-not $retirementPassed) { $retirement } else { $today }
+    $moderateDeadline = if ($retirementPassed) { $today } else { $retirement }
     $company = if ($Customer) { $Customer } else { 'Unassigned' }
 
     # Everyone in an actionable band, before history is applied. Used to report how many
@@ -3143,6 +3233,18 @@ function New-TicketExport {
         }
     }
 
+    # Microsoft Learn: once SMS and voice delivery is retired, a user whose only MFA method
+    # is a phone cannot satisfy MFA and meets a mandatory registration prompt
+    # (docs/Microsoft-Migration-Background.md). Before the date that is a warning; after
+    # it, a description of today.
+    $criticalConsequence = if ($retirementPassed) {
+        "Microsoft-provided`nSMS and voice delivery was retired on 2027-02-01, with no opt-out. If a phone is this`naccount's only MFA method, it is stopped at sign-in now."
+    } else {
+        "When Microsoft-provided`nSMS and voice delivery is retired on 2027-02-01 this account cannot satisfy MFA and will`nbe blocked at sign-in with no opt-out."
+    }
+    $stoppedPhrase = if ($retirementPassed) { 'have been stopped at sign-in since 2027-02-01' } else { 'are stopped at sign-in on 2027-02-01' }
+    $notStoppedPhrase = if ($retirementPassed) { 'None of these was stopped at sign-in by the 2027-02-01 retirement' } else { 'None of these is stopped at sign-in on 2027-02-01' }
+
     # Critical: privileged accounts, individually, always. These are never batched.
     foreach ($row in $criticalRows) {
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
@@ -3157,9 +3259,7 @@ Passwordless capable: No
 
 Why this ticket exists
 This account holds a privileged role, is targeted by the Entra SMS/voice authentication
-methods policy, and has no phishing-resistant method registered. When Microsoft-provided
-SMS and voice delivery is retired on 2027-02-01 this account cannot satisfy MFA and will
-be blocked at sign-in with no opt-out.
+methods policy, and has no phishing-resistant method registered. $criticalConsequence
 
 Next step
 $(Get-TicketNextStep -Row $row)
@@ -3228,8 +3328,8 @@ Actions
         # lockout does not disappear into "run a campaign" because the tenant was large.
         $batchedBlocked = @($batchedHigh | Where-Object { Test-RowFlag $_.BlockedAtRetirement })
         $blockedLine = if ($batchedBlocked.Count -gt 0) {
-            "Of these, $($batchedBlocked.Count) hold a phone as their ONLY method that satisfies MFA and are stopped at sign-in on 2027-02-01. Work those first: $(($batchedBlocked | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedBlocked.Count -gt 10) { ', ...' })"
-        } else { 'None of these is stopped at sign-in on 2027-02-01: each holds a method that survives, so this is migration work rather than rescue.' }
+            "Of these, $($batchedBlocked.Count) hold a phone as their ONLY method that satisfies MFA and $stoppedPhrase. Work those first: $(($batchedBlocked | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedBlocked.Count -gt 10) { ', ...' })"
+        } else { "${notStoppedPhrase}: each holds a method that survives, so this is migration work rather than rescue." }
         $campaignLine = if ($today -lt $autoEnable) {
             'rather than waiting for the Microsoft-managed default to fire on 2026-09-01.'
         } else {
@@ -3302,7 +3402,7 @@ $sample
 "@
         $tickets.Add((New-Ticket -Priority 'P3 - Moderate' `
             -Summary "Validate legacy per-user MFA exposure: $($moderateRows.Count) users" `
-            -Description $body -DueDate $retirement -Category 'Identity / configuration review' `
+            -Description $body -DueDate $moderateDeadline -Category 'Identity / configuration review' `
             -Risk 'Moderate'))
     }
 
@@ -3789,6 +3889,8 @@ Assert-GraphDependency
 # One clock for the run. Calling Get-Date per row would measure a 300-user tenant's first
 # and last rows against different instants, which is a silly way to get an off-by-one.
 $assessmentStartUtc = (Get-Date).ToUniversalTime()
+# The tense of every console line about the retirement, fixed once from the run's start.
+$retirementWording = Get-RetirementWording -Now $assessmentStartUtc
 
 # Normalize before connecting, so a sign-in name becomes the tenant it belongs to rather
 # than an error from Graph that names neither the problem nor the fix.
@@ -4690,7 +4792,7 @@ if ($ExportTickets) {
 
     $ticketResult = New-TicketExport -Rows $rows -Path $ticketPath -Customer $CustomerName `
         -MaxIndividual $MaxIndividualTickets -History $history `
-        -SkipAclHardening:$SkipAclHardening
+        -SkipAclHardening:$SkipAclHardening -Now $assessmentStartUtc
 
     Save-TicketHistory -Path $historyPath -History $ticketResult.History -SkipAclHardening:$SkipAclHardening
 
@@ -4714,11 +4816,11 @@ if ($ExportTickets) {
 Write-Host ''
 if ($summary.BlockedAtRetirement -gt 0) {
     $adminNote = if ($summary.BlockedAdminsAtRetirement -gt 0) { " $($summary.BlockedAdminsAtRetirement) of them privileged." } else { '' }
-    Write-Host "$($summary.BlockedAtRetirement) user(s) lose their sign-in on 2027-02-01. A phone is their only method that satisfies MFA.$adminNote" -ForegroundColor Red
+    Write-Host "$($summary.BlockedAtRetirement) user(s) $($retirementWording.BlockedLine)$adminNote" -ForegroundColor Red
     Write-Host 'This is the number to drive to zero. Everything else is posture.' -ForegroundColor Red
 }
 else {
-    Write-Host 'Nobody loses their sign-in on 2027-02-01: no user holds a phone as their only method that satisfies MFA.' -ForegroundColor Green
+    Write-Host $retirementWording.NobodyBlockedLine -ForegroundColor Green
 }
 
 # Whether the exit exists. Printed immediately after the lockout number because it changes
@@ -4806,7 +4908,7 @@ else {
 # day itself: these people are not locked out, but the prompt they are used to seeing
 # disappears with no warning unless somebody changes their default first.
 if ($summary.UsersDefaultingToPhonePrompt -gt 0) {
-    Write-Host "$($summary.UsersDefaultingToPhonePrompt) user(s) are not locked out but still default to SMS or voice as their preferred sign-in prompt, even though a stronger method is registered. Have them set a different default in Security Info before 2027-02-01, or expect a confused support call that day instead of a lockout." -ForegroundColor Yellow
+    Write-Host "$($summary.UsersDefaultingToPhonePrompt) user(s) are not locked out but still default to SMS or voice as their preferred sign-in prompt, even though a stronger method is registered. $($retirementWording.DefaultPromptLine)" -ForegroundColor Yellow
 }
 
 # Immediately after, because it changes how long the queue really is.
@@ -4862,7 +4964,7 @@ else {
     Write-Host "  Policy migration: $($summary.PolicyMigrationState). The legacy portal pages still govern this tenant and have NO API. Check both by hand:" -ForegroundColor Red
     Write-Host '    1. Entra ID > Users > Per-user MFA > service settings: call/text verification options, app passwords, trusted IPs.' -ForegroundColor Yellow
     Write-Host '    2. Entra ID > Protection > Password reset > Authentication methods: Mobile phone / Office phone for SSPR.' -ForegroundColor Yellow
-    Write-Host '    The retirement covers SSPR too: a user whose only reset method is a phone loses self-service reset on 2027-02-01.' -ForegroundColor Yellow
+    Write-Host "    $($retirementWording.SsprLine)" -ForegroundColor Yellow
     Write-Host '    Finish the migration (Authentication methods > Policies > Manage migration) and both pages stop applying.' -ForegroundColor Yellow
 }
 
@@ -4877,7 +4979,7 @@ if (-not $authStrengthsReadable) {
     Write-Host '  Authentication strengths: could not be read. Check Entra ID > Protection > Authentication strengths by hand for SMS/voice combinations.' -ForegroundColor Yellow
 }
 elseif ($summary.AuthStrengthsOnlySmsVoice) {
-    Write-Host "  Authentication strengths: UNSATISFIABLE after retirement (every allowed combination uses SMS/voice): $(ConvertTo-ConsoleSafeText $summary.AuthStrengthsOnlySmsVoice). Any CA policy using these locks its users out on 2027-02-01." -ForegroundColor Red
+    Write-Host "  Authentication strengths: UNSATISFIABLE after retirement (every allowed combination uses SMS/voice): $(ConvertTo-ConsoleSafeText $summary.AuthStrengthsOnlySmsVoice). $($retirementWording.StrengthLine)" -ForegroundColor Red
 }
 elseif ($summary.AuthStrengthsAllowingSmsVoice) {
     Write-Host "  Authentication strengths: these permit SMS/voice among other methods: $(ConvertTo-ConsoleSafeText $summary.AuthStrengthsAllowingSmsVoice). Users satisfying them by phone must move to a surviving method." -ForegroundColor Yellow
@@ -4980,7 +5082,7 @@ if ($caReadable -and $authStrengthsReadable) {
 }
 
 Write-Host "`n2026-09-01  Passkey auto-enablement and registration nudge $(if ($assessmentStartUtc -lt [datetime]'2026-09-01') { 'begins' } else { 'began - already in effect' })." -ForegroundColor Yellow
-Write-Host '2027-02-01  SMS and voice retired. No opt-out.' -ForegroundColor Red
+Write-Host $retirementWording.TimelineLine -ForegroundColor Red
 Write-Host 'Passkey deployment guide: https://aka.ms/passkey-deployment-guide' -ForegroundColor Cyan
 Write-Host 'Read-only run. No tenant settings were changed.' -ForegroundColor Green
 

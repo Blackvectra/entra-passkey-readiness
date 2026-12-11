@@ -258,6 +258,25 @@ Describe 'New-NarrativePayload' {
         $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2026, 12, 10, 18, 0, 0))
         $payload.Dates.CountedFrom | Should -Be '2026-12-10'
         $payload.Dates.DaysUntilRetirement | Should -Be 53
+        $payload.Dates.RetirementPassed | Should -BeFalse
+    }
+
+    It 'says the retirement has passed, and counts no negative days, for a run after it' {
+        # A negative count invited "-14 days until retirement" in a client summary.
+        $summary = New-FixtureSummary
+        $summary.AssessmentTimeUtc = [datetime]::new(2027, 2, 15, 10, 0, 0, [System.DateTimeKind]::Local)
+        $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2027, 2, 16, 9, 0, 0))
+        $payload.Dates.CountedFrom | Should -Be '2027-02-15'
+        $payload.Dates.DaysUntilRetirement | Should -Be 0
+        $payload.Dates.RetirementPassed | Should -BeTrue
+    }
+
+    It 'counts the retirement day itself as passed' {
+        $summary = New-FixtureSummary
+        $summary.AssessmentTimeUtc = [datetime]::new(2027, 2, 1, 8, 0, 0, [System.DateTimeKind]::Local)
+        $payload = New-NarrativePayload -Summary $summary -Now ([datetime]::new(2027, 2, 1, 9, 0, 0))
+        $payload.Dates.DaysUntilRetirement | Should -Be 0
+        $payload.Dates.RetirementPassed | Should -BeTrue
     }
 }
 
@@ -302,6 +321,12 @@ Describe 'New-NarrativeRequestBody' {
     It 'forbids advising that legacy per-user MFA be turned off without a Conditional Access policy in place' {
         # On a tenant with no CA MFA policy, per-user MFA may be the only MFA anybody has.
         $script:Body.system | Should -Match 'Never advise turning off legacy per-user MFA unless CaMfaPoliciesEnabled is above zero'
+    }
+
+    It 'tells the model to write in the past tense once the retirement has passed' {
+        # Without it, a run in March drafted "users will be stopped on 1 February".
+        $script:Body.system | Should -Match 'When RetirementPassed is true'
+        $script:Body.system | Should -Match 'past tense'
     }
 
     It 'forbids inventing a cause for a check that did not complete' {

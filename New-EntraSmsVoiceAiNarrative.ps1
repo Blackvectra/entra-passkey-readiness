@@ -525,7 +525,11 @@ begin {
                 PasskeyAutoEnablement = $passkeyAutoEnablement.ToString('yyyy-MM-dd')
                 SmsVoiceRetirement    = $smsVoiceRetirement.ToString('yyyy-MM-dd')
                 CountedFrom           = $countedFrom.ToString('yyyy-MM-dd')
-                DaysUntilRetirement   = ($smsVoiceRetirement - $countedFrom).Days
+                # Clamped at zero, as the report's tile is: a negative count invites the
+                # model to write "-14 days until retirement". RetirementPassed says which
+                # side of the date the assessment was on, so a zero is never read as "today".
+                DaysUntilRetirement   = [math]::Max(0, ($smsVoiceRetirement - $countedFrom).Days)
+                RetirementPassed      = $countedFrom -ge $smsVoiceRetirement
             }
             Assessment = $assessment
             DataChecks = @(Get-NarrativeDataCheck -Assessment $assessment)
@@ -599,6 +603,9 @@ Rules, all mandatory:
   readiness. Describe what the numbers show and what to do next.
 - Use no date but those in the Dates object. DaysUntilRetirement counts from CountedFrom,
   the day of the assessment, not from Today; say "as of" that date if you use it.
+- When RetirementPassed is true, the retirement had already happened when the tenant was
+  assessed: write about it in the past tense, give no countdown, and describe users stopped
+  at sign-in as stopped now, not as about to be.
 - Each action names, in population, the one field whose people it acts on.
 - 2 to 6 actions, most urgent first. Headline one sentence. Summary at most 120 words.
 '@
@@ -827,7 +834,7 @@ $($caveatItems -join "`n")
 $($sentRows -join "`n")
 </table>
 </details>
-<footer>Written as of $(ConvertTo-SafeHtml $Payload.Dates.Today). Microsoft-provided SMS and voice MFA retires on $(ConvertTo-SafeHtml $Payload.Dates.SmsVoiceRetirement).</footer>
+<footer>Written as of $(ConvertTo-SafeHtml $Payload.Dates.Today). Microsoft-provided SMS and voice MFA $(if ($Payload.Dates.RetirementPassed) { 'was retired' } else { 'retires' }) on $(ConvertTo-SafeHtml $Payload.Dates.SmsVoiceRetirement).</footer>
 </body>
 </html>
 "@

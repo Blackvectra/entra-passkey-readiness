@@ -203,6 +203,15 @@ Describe 'Every write in Set-EntraPasskeyCampaign.ps1 is behind -Apply and Shoul
             (& $normalize (& $lift $path $_)) | Should -Be (& $normalize (& $lift (Get-AssessmentScriptPath) $_)) -Because "$path must read Graph exactly as the assessment does"
         }
     }
+
+    It 'names the audience file by the same rule as the assessment''s' {
+        # A copy, like the helpers above: a campaign audience dated by a different day from
+        # the assessment it was cut beside would sit in the folder looking like a later run.
+        $normalize = { param($t) (($t -split "`n") | ForEach-Object { $_.TrimEnd() -replace '^\s+', '' }) -join "`n" }
+        $audience = Join-Path (Split-Path -Parent $PSScriptRoot) 'Get-EntraPasskeyCampaignAudience.ps1'
+        (& $normalize (Import-ScriptFunction -Path $audience -Name 'Get-DefaultOutputPath').ToString()) |
+            Should -Be (& $normalize (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name 'Get-DefaultOutputPath').ToString())
+    }
 }
 
 Describe 'Set-EntraPasskeyCampaign.ps1 against a stubbed tenant' {

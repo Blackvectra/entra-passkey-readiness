@@ -16,6 +16,7 @@ BeforeAll {
             'Protect-OutputFile'
             'Get-RemediationStep'
             'Get-MfaEnforcementStatement'
+            'Get-RetirementWording'
             'Get-ExecutiveSummary'
             'New-HtmlReport'
             'New-ProtectedDirectory', 'Write-ProtectedFile'
@@ -403,6 +404,58 @@ Describe 'The countdown tiles count whole calendar days' {
             $at = [datetime]::new(2027, 1, 31, 20, 0, 0, [System.DateTimeKind]::Local)
             New-HtmlReport -Summary (New-TestSummary @{ AssessmentTimeUtc = $at }) -Rows @() -Path $path -SkipAclHardening | Out-Null
             (Get-Content -LiteralPath $path -Raw) | Should -Match '<div class="d">1 day</div><div class="t"><strong>1 February 2027</strong>'
+        }
+        finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe 'Sentences about the retirement change tense once it has passed' {
+    # Written once in the future tense, the report and console went on warning about
+    # 1 February 2027 on every run after it. The tense follows the assessment's date.
+
+    BeforeAll {
+        # Future-tense phrasing about the date: a verb that has not happened yet, a deadline
+        # still to beat, or "stopped ... on" the date as an event to come.
+        $script:FutureTense = '\b(will|lose|loses|disappears|stop working|is retired|retires)\b[^.]*(2027-02-01|1 February 2027)|zero before the date|before (2027-02-01|1 February 2027)|\bis retired\b|stopped at sign-in on (2027-02-01|1 February 2027)'
+    }
+
+    It 'gives both tenses the same set of sentences' {
+        $before = Get-RetirementWording -Now ([datetime]::new(2027, 1, 31, 23, 0, 0, [System.DateTimeKind]::Local))
+        $after = Get-RetirementWording -Now ([datetime]::new(2027, 2, 1, 0, 30, 0, [System.DateTimeKind]::Local))
+        $before.Passed | Should -BeFalse
+        $after.Passed | Should -BeTrue
+        @($after.PSObject.Properties.Name) | Should -Be @($before.PSObject.Properties.Name)
+    }
+
+    It 'tells nobody after the date that something still happens on it' {
+        $after = Get-RetirementWording -Now ([datetime]::new(2027, 3, 1, 9, 0, 0, [System.DateTimeKind]::Local))
+        foreach ($property in $after.PSObject.Properties | Where-Object Name -ne 'Passed') {
+            $property.Value | Should -Not -Match $script:FutureTense -Because "$($property.Name) is read after the date"
+        }
+    }
+
+    It 'reads a UTC instant on the operator''s calendar' {
+        # 23:30 UTC on 31 January is already 1 February east of UTC.
+        $instant = [datetime]::new(2027, 1, 31, 23, 30, 0, [System.DateTimeKind]::Utc)
+        (Get-RetirementWording -Now $instant).Passed | Should -Be ($instant.ToLocalTime().Date -ge [datetime]'2027-02-01')
+    }
+
+    It 'writes the report <When> the retirement in the matching tense' -ForEach @(
+        @{ When = 'before'; At = [datetime]::new(2026, 12, 10, 9, 0, 0, [System.DateTimeKind]::Local)
+           Expect = 'Stopped at sign-in on 1 February 2027', 'stop working on 1 February 2027', 'disappears on 2027-02-01'
+           Reject = 'since 1 February 2027' }
+        @{ When = 'after'; At = [datetime]::new(2027, 2, 15, 9, 0, 0, [System.DateTimeKind]::Local)
+           Expect = 'Stopped at sign-in since 1 February 2027', 'have been stopped since 1 February 2027', 'stopped arriving on 2027-02-01'
+           Reject = 'future' }
+    ) {
+        $path = Join-Path ([System.IO.Path]::GetTempPath()) ("tense-" + [guid]::NewGuid() + '.html')
+        try {
+            New-HtmlReport -Summary (New-TestSummary @{ AssessmentTimeUtc = $At }) -Rows @() -Path $path -SkipAclHardening | Out-Null
+            $html = Get-Content -LiteralPath $path -Raw
+            foreach ($text in $Expect) { $html | Should -Match ([regex]::Escape($text)) }
+            # The timeline tile names the date as a label in both tenses; check the prose only.
+            $prose = $html -replace '<strong>1 February 2027</strong>', ''
+            $prose | Should -Not -Match $(if ($Reject -eq 'future') { $script:FutureTense } else { $Reject })
         }
         finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
     }

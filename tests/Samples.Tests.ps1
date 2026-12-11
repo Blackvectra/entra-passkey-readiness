@@ -328,20 +328,28 @@ Describe 'The samples are reproducible' {
     # the data had changed -- and a diff nobody can explain is a diff nobody regenerates.
 
     It 'regenerates byte-identical files from unchanged inputs' {
+        # Generated into a scratch folder and compared with the committed files, rather than
+        # regenerated in place and hashed before and after. In place, a failing run left the
+        # working tree rewritten, and a contributor with an uncommitted sample edit had it
+        # overwritten by the suite.
         $generator = Join-Path (Split-Path -Parent $PSScriptRoot) 'examples/New-ExampleOutput.ps1'
         $generator | Should -Exist
 
         $samples = @(
             'Example-MigrationImpact.csv'
             'Example-ActionList.csv'
+            'Example-NoPasskeyNonprivileged.csv'
             'Example-SmsVoiceNoPasskey.csv'
             'Example-Tickets.csv'
             'Example-Report.html'
-        ) | ForEach-Object { Join-Path $script:ExamplesDir $_ }
+            'Example-EstateReport.html'
+        )
 
-        $before = @{}
+        $scratch = Join-Path $TestDrive 'regenerated'
+        New-Item -ItemType Directory -Path $scratch | Out-Null
+        $committedBefore = @{}
         foreach ($sample in $samples) {
-            $before[$sample] = (Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash
+            $committedBefore[$sample] = (Get-FileHash -LiteralPath (Join-Path $script:ExamplesDir $sample) -Algorithm SHA256).Hash
         }
 
         # A child process, so nothing the generator dot-sources leaks into the suite.
@@ -349,20 +357,28 @@ Describe 'The samples are reproducible' {
         if (-not (Test-Path -LiteralPath $pwshPath)) { $pwshPath = 'pwsh' }
 
         $process = Start-Process -FilePath $pwshPath -PassThru -Wait -NoNewWindow `
-            -RedirectStandardOutput ([System.IO.Path]::GetTempFileName()) `
-            -RedirectStandardError ([System.IO.Path]::GetTempFileName()) `
-            -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $generator)
+            -RedirectStandardOutput (Join-Path $TestDrive 'generator.out') `
+            -RedirectStandardError (Join-Path $TestDrive 'generator.err') `
+            -ArgumentList @('-NoProfile', '-NonInteractive', '-File', $generator, '-OutputDirectory', $scratch)
 
-        $process.ExitCode | Should -Be 0 -Because 'the sample generator must run cleanly'
+        $process.ExitCode | Should -Be 0 -Because "the sample generator must run cleanly: $(Get-Content -LiteralPath (Join-Path $TestDrive 'generator.err') -Raw)"
 
         # Collected rather than asserted one by one: a Should ends the It at the first
         # mismatch, and on a CI-only platform that turns one failing run into several.
         $changed = @(foreach ($sample in $samples) {
-                if ((Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash -ne $before[$sample]) {
-                    Split-Path -Leaf $sample
+                $fresh = Join-Path $scratch $sample
+                if (-not (Test-Path -LiteralPath $fresh) -or
+                    (Get-FileHash -LiteralPath $fresh -Algorithm SHA256).Hash -ne $committedBefore[$sample]) {
+                    $sample
                 }
             })
-        $changed | Should -BeNullOrEmpty -Because "these changed with no change to their inputs: $($changed -join ', ')"
+        $changed | Should -BeNullOrEmpty -Because "these differ from a regeneration with no change to their inputs (run ./examples/New-ExampleOutput.ps1 and commit the result): $($changed -join ', ')"
+
+        # And the committed files themselves were left alone.
+        foreach ($sample in $samples) {
+            (Get-FileHash -LiteralPath (Join-Path $script:ExamplesDir $sample) -Algorithm SHA256).Hash |
+                Should -Be $committedBefore[$sample] -Because "the suite must not rewrite $sample"
+        }
     }
 }
 
