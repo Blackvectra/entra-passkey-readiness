@@ -578,6 +578,36 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             (Get-ExternalTicketAt -At ([datetime]::new(2027, 8, 2, 9, 0, 0, [System.DateTimeKind]::Local)) -Name 'external-after').DueDate | Should -Be '2027-08-02'
         }
 
+        It 'gives a privileged external user the external ticket, kept at P1 and naming the role' {
+            # The privileged ticket's step 2 is "register a FIDO2 security key or platform
+            # passkey", which an external user cannot do in this tenant. The external body
+            # applies; the privilege stays visible in the priority, summary and body.
+            $row = New-ExternalRow -Name 'Partner'
+            $row.Risk = 'Critical'
+            $row.IsAdmin = $true
+            $row | Add-Member -NotePropertyName PrivilegeSource -NotePropertyValue 'Exchange Administrator'
+            $path = Join-Path $script:TicketDir 'external-privileged_Tickets.csv'
+            $null = New-TicketExport -Rows @($row) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeNudge
+            $t = @(Import-Csv -LiteralPath $path)[0]
+            $t.Description | Should -Match 'EXTERNAL USER WITH ONLY A PHONE FOR MFA'
+            $t.Description | Should -Not -Match 'PRIVILEGED ACCOUNT AT RISK'
+            $t.Description | Should -Not -Match 'Register a FIDO2 security key or platform passkey'
+            $t.Description | Should -Match 'Privileged access: Exchange Administrator'
+            $t.Summary | Should -Match '^MFA method migration \(privileged external user\)'
+            $t.Priority | Should -Be 'P1 - Critical'
+            $t.Risk | Should -Be 'Critical'
+            $t.DueDate | Should -Be '2027-07-01'
+        }
+
+        It 'names the registration report when discovery found no role for a privileged external user' {
+            $row = New-ExternalRow -Name 'Partner'
+            $row.Risk = 'Critical'
+            $row.IsAdmin = $true
+            $path = Join-Path $script:TicketDir 'external-privileged-report_Tickets.csv'
+            $null = New-TicketExport -Rows @($row) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            @(Import-Csv -LiteralPath $path)[0].Description | Should -Match 'Privileged access: admin per registration report'
+        }
+
         It 'names external users apart from the stranded in a batched ticket' {
             $rows = @(
                 New-HighRow -Name 'Filler' -Blocked $false

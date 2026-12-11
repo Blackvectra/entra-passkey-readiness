@@ -3554,8 +3554,74 @@ function New-TicketExport {
     $stoppedPhrase = if ($retirementPassed) { 'have been stopped at sign-in since 2027-02-01' } else { 'are stopped at sign-in on 2027-02-01' }
     $notStoppedPhrase = if ($retirementPassed) { 'None of these was stopped at sign-in by the 2027-02-01 retirement' } else { 'None of these is stopped at sign-in on 2027-02-01' }
 
+    # The separate external group gets its own ticket shape, in either band: the passkey
+    # instruction in the privileged and High tickets is one they cannot follow in this tenant
+    # yet (Get-RetirementWording has the sources). One builder, so the two bands cannot drift.
+    # A row that predates the ExternalUser column reads as internal.
+    $isExternalPhoneOnly = {
+        param($row)
+        (Test-RowFlag (Get-PropertyValue $row 'BlockedAtRetirement')) -and (Test-RowFlag (Get-PropertyValue $row 'ExternalUser'))
+    }
+    $newExternalTicket = {
+        param($row)
+        $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
+        # A privileged external user keeps P1 and says why: the role is the reason the ticket
+        # outranks the rest, and whoever owns the role is the one to ask whether an account
+        # from another organization should still hold it. A blank PrivilegeSource with Risk
+        # Critical means the registration report's admin flag put the row there.
+        $privileged = $row.Risk -eq 'Critical'
+        $privilegeLine = ''
+        $privilegeAction = ''
+        if ($privileged) {
+            $source = [string](Get-PropertyValue $row 'PrivilegeSource')
+            if (-not $source) { $source = 'admin per registration report' }
+            $privilegeLine = "`nPrivileged access: $source"
+            $privilegeAction = "`n5. This account holds privileged access in this tenant. Contact the user directly rather than`n   relying on a self-service prompt, and confirm with whoever owns the role that this`n   external account still needs it."
+        }
+        $body = @"
+EXTERNAL USER WITH ONLY A PHONE FOR MFA
+
+User: $($row.DisplayName) <$($row.UserPrincipalName)>
+Object ID: $($row.UserId)
+User type: $($row.UserType)
+Registered phone methods: $methods
+All registered methods: $($row.AllMethodsRegistered)
+Date that applies: $(Get-PropertyValue $row 'RetirementDate')$privilegeLine
+
+Why this ticket exists
+$($row.Reason)
+
+Next step
+$(Get-TicketNextStep -Row $row)
+
+Actions
+1. Contact the user, or their organization's administrator, about a replacement method.
+2. Have them register Microsoft Authenticator or another surviving method in this tenant,
+   or, if their organization uses Microsoft Entra, trust MFA from their home tenant in
+   cross-tenant access settings for that organization.
+3. Confirm the replacement works with a real sign-in before removing the phone.
+4. Do not ask them to register a passkey in this tenant until Microsoft's passkey
+   known-issues page no longer lists external users:
+   https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues$privilegeAction
+"@
+        # Their own date, never the 2026-09-01 nudge: the nudge asks for a passkey, which
+        # they cannot register here, so it is not a milestone for them.
+        $externalDate = & $rowRetirement $row
+        $externalDue = if ($today -lt $externalDate) { $externalDate } else { $today }
+        $label = if ($privileged) { 'privileged external user' } else { 'external user' }
+        New-Ticket -Priority $(if ($privileged) { 'P1 - Critical' } else { 'P2 - High' }) `
+            -Summary "MFA method migration ($label): $($row.DisplayName)" `
+            -Description $body -DueDate $externalDue -Category 'Identity / MFA migration' `
+            -ContactName $row.DisplayName -ContactEmail $row.UserPrincipalName `
+            -UserId $row.UserId -Risk $(if ($privileged) { 'Critical' } else { 'High' })
+    }
+
     # Critical: privileged accounts, individually, always. These are never batched.
     foreach ($row in $criticalRows) {
+        if (& $isExternalPhoneOnly $row) {
+            $tickets.Add((& $newExternalTicket $row))
+            continue
+        }
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
         $body = @"
 PRIVILEGED ACCOUNT AT RISK OF BEING STOPPED AT SIGN-IN
@@ -3600,45 +3666,8 @@ Do not remove the phone method first. That creates the lockout you are trying to
 
     foreach ($row in $individualHigh) {
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
-        # The separate external group gets its own ticket shape: the passkey instruction
-        # below is one they cannot follow in this tenant yet (Get-RetirementWording has the
-        # sources). A row that predates the ExternalUser column reads as internal.
-        if ((Test-RowFlag (Get-PropertyValue $row 'BlockedAtRetirement')) -and (Test-RowFlag (Get-PropertyValue $row 'ExternalUser'))) {
-            $body = @"
-EXTERNAL USER WITH ONLY A PHONE FOR MFA
-
-User: $($row.DisplayName) <$($row.UserPrincipalName)>
-Object ID: $($row.UserId)
-User type: $($row.UserType)
-Registered phone methods: $methods
-All registered methods: $($row.AllMethodsRegistered)
-Date that applies: $(Get-PropertyValue $row 'RetirementDate')
-
-Why this ticket exists
-$($row.Reason)
-
-Next step
-$(Get-TicketNextStep -Row $row)
-
-Actions
-1. Contact the user, or their organization's administrator, about a replacement method.
-2. Have them register Microsoft Authenticator or another surviving method in this tenant,
-   or, if their organization uses Microsoft Entra, trust MFA from their home tenant in
-   cross-tenant access settings for that organization.
-3. Confirm the replacement works with a real sign-in before removing the phone.
-4. Do not ask them to register a passkey in this tenant until Microsoft's passkey
-   known-issues page no longer lists external users:
-   https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues
-"@
-            # Their own date, never the 2026-09-01 nudge: the nudge asks for a passkey, which
-            # they cannot register here, so it is not a milestone for them.
-            $externalDate = & $rowRetirement $row
-            $externalDue = if ($today -lt $externalDate) { $externalDate } else { $today }
-            $tickets.Add((New-Ticket -Priority 'P2 - High' `
-                -Summary "MFA method migration (external user): $($row.DisplayName)" `
-                -Description $body -DueDate $externalDue -Category 'Identity / MFA migration' `
-                -ContactName $row.DisplayName -ContactEmail $row.UserPrincipalName `
-                -UserId $row.UserId -Risk 'High'))
+        if (& $isExternalPhoneOnly $row) {
+            $tickets.Add((& $newExternalTicket $row))
             continue
         }
         $guestNote = if ($row.UserType -eq 'Guest') { "`n`nGuest account. Passkey support for B2B and internal guest users follows a separate Microsoft timeline. Confirm the user can register before promising a date." } else { '' }
