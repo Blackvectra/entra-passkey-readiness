@@ -43,6 +43,10 @@ if ($missing) {
     exit 2
 }
 Write-Host "Pester $($pester.Version), PSScriptAnalyzer $($analyzer.Version)"
+# Day counts and file dates depend on the local zone, and CI runs the suite in more than one,
+# so say which zone this run is in: a failure that only one leg shows is read by its zone.
+$utcOffset = [System.TimeZoneInfo]::Local.GetUtcOffset([datetime]::Now)
+Write-Host ('Time zone: {0} (UTC{1}{2:hh\:mm})' -f [System.TimeZoneInfo]::Local.Id, $(if ($utcOffset -lt [timespan]::Zero) { '-' } else { '+' }), $utcOffset.Duration())
 Import-Module $pester -Force
 Import-Module $analyzer -Force
 

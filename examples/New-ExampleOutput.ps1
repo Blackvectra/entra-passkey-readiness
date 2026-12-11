@@ -251,9 +251,14 @@ $rows = @($rows | Sort-Object `
 
 $candidates = @($rows | Where-Object Risk -ne 'Excluded')
 
+# 09:14 on 17 August in whatever zone the samples are generated in. The report prints the run
+# time and counts days by the local date, so a fixed UTC instant rendered 09:14 in UTC and
+# 21:14 in Auckland, and the published sample changed with the machine that regenerated it.
+$sampleAssessmentTimeUtc = [datetime]::new(2026, 8, 17, 9, 14, 22, [System.DateTimeKind]::Local).ToUniversalTime().ToString('o')
+
 $summary = [PSCustomObject][ordered]@{
     TenantId                   = 'c0ffee00-1111-4222-8333-444455556666'
-    AssessmentTimeUtc          = '2026-08-17T09:14:22.0000000Z'
+    AssessmentTimeUtc          = $sampleAssessmentTimeUtc
     EnabledUsersAssessed       = $rows.Count
     RegistrationCampaignState  = 'default'
     # Deliberately not migrationComplete: the sample tenant mirrors the common real one,

@@ -533,3 +533,28 @@ Describe 'Next-page links are followed only to the Graph host the read started o
         $script:Requested.Count | Should -Be 1 -Because 'the foreign link must never be requested'
     }
 }
+
+Describe 'Days since sign-in count whole days elapsed' {
+    # The age was a fractional TotalDays cast to [int], which rounds: a user last seen 89 days
+    # and 12 hours ago read 90, crossed StaleSignInDays, and was flagged STALE in the fix
+    # script and the action list while still inside the 90-day window.
+
+    BeforeAll {
+        . (Import-ScriptFunction -Path (Get-AssessmentScriptPath) -Name @('Get-PropertyValue', 'Get-SignInAge'))
+        $script:SignInAgeNever = '(none recorded)'
+        $script:SignInAgeUnavailable = '(not available)'
+        $script:AgeNow = [datetime]::new(2026, 12, 10, 12, 0, 0, [System.DateTimeKind]::Utc)
+    }
+
+    It 'reads <Hours> hours since sign-in as <Days> days' -ForEach @(
+        @{ Hours = 89 * 24 + 12; Days = 89 }
+        @{ Hours = 89 * 24 + 23; Days = 89 }
+        @{ Hours = 90 * 24; Days = 90 }
+        @{ Hours = 11; Days = 0 }
+        @{ Hours = 13; Days = 0 }
+    ) {
+        $signedIn = $script:AgeNow.AddHours(-$Hours).ToString('o')
+        $activity = [pscustomobject]@{ lastSuccessfulSignInDateTime = $signedIn }
+        Get-SignInAge -SignInActivity $activity -Now $script:AgeNow | Should -Be $Days
+    }
+}

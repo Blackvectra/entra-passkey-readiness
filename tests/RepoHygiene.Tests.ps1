@@ -383,3 +383,45 @@ Describe 'Line endings and file modes survive a commit' {
         $first | Should -Be '#!/usr/bin/env pwsh'
     }
 }
+
+Describe 'Day counts are never rounded from TotalDays' {
+    # [int] on a fractional TotalDays rounds to the nearest whole day, so the answer depends on
+    # the time of day the script runs. It shipped twice: the retirement countdown read 52 days
+    # in the afternoon and 53 in the morning, and a user last seen 89.5 days ago read 90 and
+    # was flagged stale. Count whole days elapsed with .Days, and days until a date with
+    # ($date - $now.Date).Days. Found by AST, so a comment naming the pattern does not trip it.
+
+    BeforeAll {
+        $script:FindRoundedDays = {
+            param([System.Management.Automation.Language.Ast]$Ast)
+            $Ast.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.ConvertExpressionAst] -and
+                    $node.Type.TypeName.FullName -in @('int', 'int32', 'long', 'int64', 'System.Int32', 'System.Int64') -and
+                    $null -ne $node.Child.Find({
+                            param($inner)
+                            $inner -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                            $inner.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                            $inner.Member.Value -eq 'TotalDays'
+                        }, $true)
+                }, $true)
+        }
+    }
+
+    It 'recognizes the pattern it bans' {
+        # Without this, a detector that matches nothing would pass every script.
+        $sample = [System.Management.Automation.Language.Parser]::ParseInput(
+            '$a = [int]($x - $y).TotalDays; $b = [int][math]::Max(0, ($x - $y).TotalDays); $c = ($x - $y).Days',
+            [ref]$null, [ref]$null)
+        @(& $script:FindRoundedDays $sample).Count | Should -Be 2
+    }
+
+    It 'finds no script that casts TotalDays to an integer' {
+        $hits = foreach ($path in @(git -C $script:RepoRoot ls-files -- '*.ps1')) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+                (Join-Path $script:RepoRoot $path), [ref]$null, [ref]$null)
+            foreach ($node in & $script:FindRoundedDays $ast) { "${path}:$($node.Extent.StartLineNumber)" }
+        }
+        $hits | Should -BeNullOrEmpty -Because 'count whole days with .Days, not by rounding TotalDays'
+    }
+}
