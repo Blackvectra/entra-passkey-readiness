@@ -100,6 +100,8 @@ BeforeAll {
             NoPasskeyNonprivileged           = 145
             CampaignPrivilegedOmitted        = 1
             NoPasskeyPrivilegedOmitted       = 3
+            NoPasskeyExternalOmitted         = 2
+            CampaignExternalOmitted          = 2
             CampaignGroupImportCount         = 130
             CampaignGroupUnlicensedOmitted   = 10
             CampaignGroupLicenseUnknownOmitted = 5
@@ -410,6 +412,28 @@ Describe 'Get-NarrativeDataCheck' {
         $check = Get-CheckFor @{ UsersWithoutPasskey = 7; UsersExcludedByPattern = 0; NoPasskeyNonprivileged = 5; NoPasskeyPrivilegedOmitted = 1 } 'NoPasskeyList'
         $check.Result | Should -Be 'failed'
         $check.Detail | Should -Match '7' -Because 'the technician needs the figures that disagree'
+    }
+
+    It 'counts the external users held back as part of the no-passkey list' {
+        # 145 kept + 3 privileged + 3 external = 151, more than the 150 without a passkey.
+        # Without the external count in the sum this reads as 148 and passes.
+        $script:AllowedFields | Should -Contain 'NoPasskeyExternalOmitted'
+        $check = Get-CheckFor @{ NoPasskeyExternalOmitted = 3 } 'NoPasskeyList'
+        $check.Result | Should -Be 'failed'
+        $check.Detail | Should -Match 'NoPasskeyExternalOmitted 3'
+    }
+
+    It 'counts the external users held back as part of the SMS/voice subset' {
+        # 90 kept + 1 privileged + 60 external = 151 against 145 + 3 + 2 = 150 on the list.
+        $script:AllowedFields | Should -Contain 'CampaignExternalOmitted'
+        (Get-CheckFor @{ CampaignExternalOmitted = 60 } 'SmsVoiceSubset').Result | Should -Be 'failed'
+    }
+
+    It 'still checks both lists for a summary that predates the external counts' {
+        # Before the hold-back, external users were on the lists, so a missing count is none
+        # held back -- not a figure the check cannot read.
+        (Get-CheckFor @{ NoPasskeyExternalOmitted = $null; CampaignExternalOmitted = $null } 'NoPasskeyList').Result | Should -Be 'passed'
+        (Get-CheckFor @{ NoPasskeyExternalOmitted = $null; CampaignExternalOmitted = $null } 'SmsVoiceSubset').Result | Should -Be 'passed'
     }
 
     It 'fails the group import when its three parts do not sum to the no-passkey list' {

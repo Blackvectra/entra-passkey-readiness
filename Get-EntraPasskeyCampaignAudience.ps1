@@ -9,6 +9,9 @@
     Entra tenant. An active user here is an account that is all of:
 
       - a member, not a guest (userType Member)
+      - not an external user: no externalUserState and no federated identity. A B2B member
+        is external; passkey registration is not supported for external users in the
+        resource tenant (Learn: passkeys (FIDO2), Known issues)
       - enabled
       - licensed (at least one assigned license, direct or group-based)
       - signed in successfully within -ActiveWithinDays (lastSuccessfulSignInDateTime)
@@ -158,6 +161,46 @@ function ConvertTo-UtcTimestamp {
     return $null
 }
 
+# A verbatim copy of the assessment's, held equal by a test, so the audience and the
+# assessment's campaign exports hold back the same people. Its last comment speaks of the
+# assessment's dates; here the same direction keeps an unread user in the audience.
+function Test-ExternalUser {
+    # Whether a user authenticates with credentials homed outside this tenant, which is what
+    # Microsoft means by an external user when it gives them until 2027-07-01. Not userType:
+    # Microsoft states the two are independent -- a B2B member is external, an internal
+    # guest is not, and internal guests stay on 2027-02-01
+    # (https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq).
+    #
+    # Two signals, from "Understand and manage the properties of B2B guest users"
+    # (https://learn.microsoft.com/entra/external-id/user-properties) and the objectIdentity
+    # resource (https://learn.microsoft.com/graph/api/resources/objectidentity):
+    #
+    #   * An identity whose signInType is 'federated': credentials issued by somebody else
+    #     (ExternalAzureAD, a Microsoft account, google.com, mail one-time passcode, a SAML
+    #     issuer). A local account's identities carry the tenant's own domain under
+    #     'userPrincipalName', 'emailAddress' or 'userName' instead. The signInType is used
+    #     rather than the issuer string because Learn names the issuer two ways for an
+    #     Entra guest (ExternalAzureAD, or the guest's own domain), and either way the
+    #     identity is federated.
+    #   * externalUserState set at all. Before an invitation is redeemed the identities
+    #     still show the host's domain, so without this a pending B2B invitee would read as
+    #     internal. Learn: 'PendingAcceptance' or 'Accepted' for invited users, null for
+    #     everyone else.
+    #
+    # Everything else is internal -- including a user whose identities did not come back.
+    # That is the conservative direction: it gives the earlier date, so an unread property
+    # can make a deadline look closer than it is, never further away.
+    param([Parameter(Mandatory)][AllowNull()]$User)
+
+    if ($null -eq $User) { return $false }
+    if (-not [string]::IsNullOrWhiteSpace([string](Get-PropertyValue $User 'externalUserState'))) { return $true }
+    foreach ($identity in @(Get-PropertyValue $User 'identities')) {
+        if ($null -eq $identity) { continue }
+        if ([string](Get-PropertyValue $identity 'signInType') -eq 'federated') { return $true }
+    }
+    return $false
+}
+
 function Get-CampaignAudienceDecision {
     <#
     .SYNOPSIS
@@ -185,6 +228,15 @@ function Get-CampaignAudienceDecision {
     # positively a member stays out of a bulk campaign.
     $userType = [string](Get-PropertyValue $User 'userType')
     if ($userType -ne 'Member') { $reasons.Add($(if ($userType) { "NotMember ($userType)" } else { 'NotMember (userType not returned)' })) }
+
+    # External users -- a B2B member as much as a guest -- cannot register a passkey here:
+    # passkey registration "isn't supported for external users in the resource tenant"
+    # (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues).
+    # A campaign would nudge them to do what they cannot. Missing identity data reads as
+    # internal and the user stays in, the direction this script already takes with an
+    # unknown: a nudge an external user cannot complete costs nothing, an internal user
+    # silently dropped from the campaign costs their registration.
+    if (Test-ExternalUser -User $User) { $reasons.Add('External (cannot register a passkey in this tenant)') }
 
     if ((Get-PropertyValue $User 'accountEnabled') -ne $true) { $reasons.Add('Disabled') }
 
@@ -843,7 +895,7 @@ Write-Host 'Reading users with sign-in activity...' -ForegroundColor Cyan
 # signInActivity needs Entra ID P1/P2 and AuditLog.Read.All, and caps the page at 500. Unlike
 # the assessment there is no fallback: without it "active" cannot be decided at all.
 try {
-    $users = @(Get-GraphCollection -Uri "$script:GraphBase/users?`$select=id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses,onPremisesSyncEnabled,signInActivity&`$top=500")
+    $users = @(Get-GraphCollection -Uri "$script:GraphBase/users?`$select=id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses,onPremisesSyncEnabled,signInActivity,identities,externalUserState&`$top=500")
 }
 catch {
     throw "Sign-in activity could not be read, so active users cannot be told from idle ones: $($_.Exception.Message). This needs Microsoft Entra ID P1 or P2 and AuditLog.Read.All."

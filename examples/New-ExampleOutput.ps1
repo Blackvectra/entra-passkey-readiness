@@ -50,6 +50,7 @@ $examplesDir = (Resolve-Path -LiteralPath $OutputDirectory).Path
         'Test-OnlyPhoneBasedMfa'
         'Get-PasskeyMethodList'
         'Get-NoPasskeyCandidate'
+        'Split-NoPasskeyCandidate'
         'ConvertTo-SafeHtml'
         'Get-MfaEnforcementStatement'
         'Get-RetirementWording'
@@ -387,8 +388,12 @@ $noPasskeyArgs = @{
 $allNoPasskey = @(Get-NoPasskeyCandidate @noPasskeyArgs)
 $allCampaign = @(Get-NoPasskeyCandidate @noPasskeyArgs -RequirePhoneMethod)
 
-$noPasskeyRows = @($allNoPasskey | Where-Object { -not $_.PrivilegeSource })
-$campaignRows = @($allCampaign | Where-Object { -not $_.PrivilegeSource })
+# The assessment's own split, so the samples hold back privileged and external users the
+# way a run does -- Ingrid, the external guest, is on neither sample list.
+$noPasskeySplit = Split-NoPasskeyCandidate -Candidates $allNoPasskey
+$campaignSplit = Split-NoPasskeyCandidate -Candidates $allCampaign
+$noPasskeyRows = @($noPasskeySplit.Kept)
+$campaignRows = @($campaignSplit.Kept)
 
 $noPasskeyPath = Join-Path $examplesDir 'Example-NoPasskeyNonprivileged.csv'
 Export-AssessmentCsv -Data @($noPasskeyRows | Select-Object $campaignColumns) -Path $noPasskeyPath `
@@ -400,8 +405,10 @@ Export-AssessmentCsv -Data @($campaignRows | Select-Object $campaignColumns) -Pa
 
 $summary.CampaignCandidates = $campaignRows.Count
 $summary | Add-Member -NotePropertyName NoPasskeyNonprivileged -NotePropertyValue $noPasskeyRows.Count
-$summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue @($allNoPasskey | Where-Object { $_.PrivilegeSource }).Count
-$summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue @($allCampaign | Where-Object { $_.PrivilegeSource }).Count
+$summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue @($noPasskeySplit.PrivilegedOmitted).Count
+$summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue @($campaignSplit.PrivilegedOmitted).Count
+$summary | Add-Member -NotePropertyName NoPasskeyExternalOmitted -NotePropertyValue @($noPasskeySplit.ExternalOmitted).Count
+$summary | Add-Member -NotePropertyName CampaignExternalOmitted -NotePropertyValue @($campaignSplit.ExternalOmitted).Count
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryComplete -NotePropertyValue $true
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryGaps -NotePropertyValue ''
 

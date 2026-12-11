@@ -108,7 +108,7 @@ begin {
         'UsersDefaultingToPhonePrompt', 'UsersExcludedByPattern', 'UsersMissingFromReport',
         'StaleAccountsInActionList', 'NeverSignedInInActionList',
         'CampaignCandidates', 'NoPasskeyNonprivileged', 'CampaignPrivilegedOmitted',
-        'NoPasskeyPrivilegedOmitted', 'PrivilegedUsersFound',
+        'NoPasskeyPrivilegedOmitted', 'NoPasskeyExternalOmitted', 'CampaignExternalOmitted', 'PrivilegedUsersFound',
         'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted'
     )
 
@@ -405,9 +405,13 @@ begin {
         # parameter used only inside a scriptblock).
         $figures = $Assessment
         $add = {
-            param([string]$Check, [string[]]$Fields, [scriptblock]$Test, [scriptblock]$Describe)
+            param([string]$Check, [string[]]$Fields, [scriptblock]$Test, [scriptblock]$Describe, [string[]]$AbsentAsZero = @())
             $values = @{}
             foreach ($field in $Fields) { $values[$field] = $figures[$field] }
+            # A field a summary predates, where its absence has a known meaning: the external
+            # hold-back counts read 0 from a build that left external users on the lists. Not
+            # in $Fields, so a missing one cannot turn the check into 'not checked'.
+            foreach ($field in $AbsentAsZero) { $values[$field] = if ($null -eq $figures[$field]) { 0 } else { $figures[$field] } }
             $missing = @($Fields | Where-Object { $null -eq $values[$_] })
             $result = if ($missing.Count -gt 0) { 'not checked' } elseif (& $Test $values) { 'passed' } else { 'failed' }
             $detail = if ($missing.Count -gt 0) { "Not assessed: $($missing -join ', ')." } else { & $Describe $values }
@@ -422,23 +426,25 @@ begin {
             param($v) "UsersWithPasskey $($v.UsersWithPasskey) + UsersWithoutPasskey $($v.UsersWithoutPasskey) + UsersMissingFromReport $($v.UsersMissingFromReport) should equal EnabledUsersAssessed $($v.EnabledUsersAssessed)."
         }
 
-        # The no-passkey list (kept + privileged held back) is every enabled user without a
-        # passkey except those excluded by pattern, and only those can explain a gap. A list
-        # short by more than that has dropped someone -- the bug a live run had, where a user
-        # with nothing registered was skipped as unknown.
+        # The no-passkey list (kept + privileged held back + external held back) is every
+        # enabled user without a passkey except those excluded by pattern, and only those can
+        # explain a gap. A list short by more than that has dropped someone -- the bug a live
+        # run had, where a user with nothing registered was skipped as unknown.
         & $add 'NoPasskeyList' @('NoPasskeyNonprivileged', 'NoPasskeyPrivilegedOmitted', 'UsersWithoutPasskey', 'UsersExcludedByPattern') {
             param($v)
-            $listed = $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted
+            $listed = $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted + $v.NoPasskeyExternalOmitted
             $listed -le $v.UsersWithoutPasskey -and $listed -ge ($v.UsersWithoutPasskey - $v.UsersExcludedByPattern)
         } {
-            param($v) "NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted) should be between UsersWithoutPasskey $($v.UsersWithoutPasskey) minus UsersExcludedByPattern $($v.UsersExcludedByPattern), and UsersWithoutPasskey."
-        }
+            param($v) "NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted) + NoPasskeyExternalOmitted $($v.NoPasskeyExternalOmitted) should be between UsersWithoutPasskey $($v.UsersWithoutPasskey) minus UsersExcludedByPattern $($v.UsersExcludedByPattern), and UsersWithoutPasskey."
+        } @('NoPasskeyExternalOmitted')
 
         & $add 'SmsVoiceSubset' @('CampaignCandidates', 'CampaignPrivilegedOmitted', 'NoPasskeyNonprivileged', 'NoPasskeyPrivilegedOmitted') {
-            param($v) $v.CampaignCandidates + $v.CampaignPrivilegedOmitted -le $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted
+            param($v)
+            ($v.CampaignCandidates + $v.CampaignPrivilegedOmitted + $v.CampaignExternalOmitted) -le
+                ($v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted + $v.NoPasskeyExternalOmitted)
         } {
-            param($v) "CampaignCandidates $($v.CampaignCandidates) + CampaignPrivilegedOmitted $($v.CampaignPrivilegedOmitted) should not exceed NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted)."
-        }
+            param($v) "CampaignCandidates $($v.CampaignCandidates) + CampaignPrivilegedOmitted $($v.CampaignPrivilegedOmitted) + CampaignExternalOmitted $($v.CampaignExternalOmitted) should not exceed NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted) + NoPasskeyExternalOmitted $($v.NoPasskeyExternalOmitted)."
+        } @('CampaignExternalOmitted', 'NoPasskeyExternalOmitted')
 
         # The import file is cut from the no-passkey list and every user on it lands in one of
         # three license states, so the parts sum exactly.
@@ -597,7 +603,9 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
 - Critical/High/Moderate/Low: risk bands over MigrationCandidates, not over every user.
 - NoPasskeyNonprivileged: enabled, nonprivileged users with no passkey registered.
   CampaignCandidates: the part of them who also hold a phone method. Privileged accounts are
-  held out of both (NoPasskeyPrivilegedOmitted) and handled one by one.
+  held out of both (NoPasskeyPrivilegedOmitted) and handled one by one. External users are held
+  out of both too (NoPasskeyExternalOmitted, CampaignExternalOmitted), because they cannot
+  register a passkey in this tenant; a privileged external user is counted as privileged only.
 - CampaignGroupImportCount: the licensed users of NoPasskeyNonprivileged, the people the passkey
   campaign actually reaches. CampaignGroupUnlicensedOmitted hold no license and
   CampaignGroupLicenseUnknownOmitted could not be read; both are left out of the campaign. Size

@@ -2769,7 +2769,13 @@ $externalHtml
         ' <strong>Privileged-account discovery did not complete on this run, so no targeting list was produced.</strong> ' + (ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'PrivilegeDiscoveryGaps')))
     }
     else {
-        " The tenant-wide figures above include privileged accounts. The targeting exports exclude them: $(ConvertTo-SafeHtml ([string]$omitted)) held back from the no-passkey list and $(ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'CampaignPrivilegedOmitted')))" + ' from the SMS/voice campaign list, to be worked by hand rather than in a bulk campaign. Omitted does not mean lower risk.'
+        " The tenant-wide figures above include privileged accounts. The targeting exports exclude them: $(ConvertTo-SafeHtml ([string]$omitted)) held back from the no-passkey list and $(ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'CampaignPrivilegedOmitted')))" + ' from the SMS/voice campaign list, to be worked by hand rather than in a bulk campaign. Omitted does not mean lower risk.' + $(
+            # Absent from a summary older than the external hold-back, when external users
+            # were still on the lists: say nothing rather than claim none were held out.
+            $externalOmitted = Get-PropertyValue $Summary 'NoPasskeyExternalOmitted'
+            if ($null -ne $externalOmitted -and [int]$externalOmitted -gt 0) {
+                " External users are held out as well, because they cannot register a passkey in this tenant: $(ConvertTo-SafeHtml ([string]$externalOmitted)) from the no-passkey list and $(ConvertTo-SafeHtml ([string](Get-PropertyValue $Summary 'CampaignExternalOmitted'))) from the SMS/voice campaign list."
+            })
     })</p>
 
 <h2>Tenant configuration</h2>
@@ -3137,10 +3143,11 @@ function Get-NoPasskeyCandidate {
     # out": OtherSurvivingMfaMethods exists so a reviewer can tell the two apart, and a
     # user on Microsoft Authenticator is safe on the date and still needs a passkey.
     #
-    # Privileged users are returned rather than dropped, carrying their PrivilegeSource.
-    # The caller splits kept from omitted, which makes kept + omitted = qualifying by
-    # construction, and means the omitted count can only ever contain users who would
-    # otherwise have been on that file. A user held back for any other reason -- a passkey
+    # Privileged and external users are returned rather than dropped, carrying their
+    # PrivilegeSource and ExternalUser tags. The caller splits kept from omitted with
+    # Split-NoPasskeyCandidate, which makes kept + omitted = qualifying by construction, and
+    # means each omitted count can only ever contain users who would otherwise have been on
+    # that file. A user held back for any other reason -- a passkey
     # registered, no phone method, no registration row, excluded by pattern -- never enters
     # this set at all and so cannot inflate it.
     param(
@@ -3241,6 +3248,15 @@ function Get-NoPasskeyCandidate {
         elseif ($flaggedAdmin) { 'Admin per registration report' }
         else { '' }
 
+        # External users cannot register a passkey in this tenant: "isn't supported for
+        # external users in the resource tenant"
+        # (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues).
+        # A campaign group is a list of people asked to do exactly that, so they are tagged to
+        # be held out. Read as text as well as a bool, like IsAdmin above; a row from an export
+        # older than the column reads as not external, which keeps it on the list it was on.
+        $externalFlag = Get-PropertyValue $row 'ExternalUser'
+        $isExternal = ($externalFlag -eq $true) -or ([string]$externalFlag -eq 'True')
+
         [PSCustomObject][ordered]@{
             TenantId                 = $TenantId
             Risk                     = [string](Get-PropertyValue $row 'Risk')
@@ -3253,9 +3269,10 @@ function Get-NoPasskeyCandidate {
             # Last, like the assessment CSV: a join key, not something anybody reads, and
             # the tie-breaker that makes the sort below total.
             UserId                   = $userId
-            # Not a published column. The caller splits on it and then drops it, so the
+            # Not published columns. The caller splits on them and then drops them, so the
             # files stay the width a reviewer can read.
             PrivilegeSource          = $privilegeSource
+            ExternalUser             = $isExternal
         }
     }
 
@@ -3268,6 +3285,24 @@ function Get-NoPasskeyCandidate {
         @{ Expression = { if ($order.Contains([string]$_.Risk)) { $order[[string]$_.Risk] } else { 99 } }; Ascending = $true }, `
         @{ Expression = 'UserPrincipalName'; Ascending = $true }, `
         @{ Expression = 'UserId'; Ascending = $true })
+}
+
+function Split-NoPasskeyCandidate {
+    # One evaluated collection from Get-NoPasskeyCandidate, cut three ways: kept on the file,
+    # held back as privileged, held back as external. Every candidate lands in exactly one,
+    # so kept + privileged + external = qualifying by construction.
+    #
+    # Privileged wins over external. A privileged external user is counted as privileged
+    # only: privileged accounts are the hand-worked track, PrivilegeSource says why on the
+    # row, and counting one person in both buckets would make the omitted counts sum past
+    # the users they were taken from.
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Candidates)
+
+    [PSCustomObject]@{
+        Kept              = @($Candidates | Where-Object { -not $_.PrivilegeSource -and -not $_.ExternalUser })
+        PrivilegedOmitted = @($Candidates | Where-Object { $_.PrivilegeSource })
+        ExternalOmitted   = @($Candidates | Where-Object { -not $_.PrivilegeSource -and $_.ExternalUser })
+    }
 }
 
 # The published column order for both no-passkey files, named once. Export-AssessmentCsv
@@ -3649,7 +3684,7 @@ Actions
         if ($batchedExternal.Count -gt 0) {
             # Not "each holds a method that survives" when an external user here does not.
             $lead = if ($blockedLine) { "$blockedLine`nSeparately, " } else { 'Of these, ' }
-            $blockedLine = "$lead$($batchedExternal.Count) $(if ($batchedExternal.Count -eq 1) { 'is an external user' } else { 'are external users' }) whose only MFA method here is a phone. They cannot register a passkey in this tenant yet, so leave them out of the campaign group and give them Microsoft Authenticator or another surviving method instead: $(($batchedExternal | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedExternal.Count -gt 10) { ', ...' })"
+            $blockedLine = "$lead$($batchedExternal.Count) $(if ($batchedExternal.Count -eq 1) { 'is an external user' } else { 'are external users' }) whose only MFA method here is a phone. They cannot register a passkey in this tenant yet, so the campaign lists and the group-import file already leave them out; give them Microsoft Authenticator or another surviving method instead: $(($batchedExternal | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedExternal.Count -gt 10) { ', ...' })"
         }
         $campaignLine = if ($today -lt $autoEnable) {
             'rather than waiting for the Microsoft-managed default to fire on 2026-09-01.'
@@ -5035,12 +5070,16 @@ $allNoPasskey = @(Get-NoPasskeyCandidate @noPasskeyArgs)
 $allCampaign = @(Get-NoPasskeyCandidate @noPasskeyArgs -RequirePhoneMethod)
 
 # Kept and omitted are split from one evaluated collection, so they sum to the qualifying
-# population by construction. The omitted count therefore contains only users who would
+# population by construction. Each omitted count therefore contains only users who would
 # otherwise have been on that specific file, and the two files' omitted counts can differ.
-$noPasskeyRows = @($allNoPasskey | Where-Object { -not $_.PrivilegeSource })
-$noPasskeyOmitted = @($allNoPasskey | Where-Object { $_.PrivilegeSource })
-$campaignRows = @($allCampaign | Where-Object { -not $_.PrivilegeSource })
-$campaignOmitted = @($allCampaign | Where-Object { $_.PrivilegeSource })
+$noPasskeySplit = Split-NoPasskeyCandidate -Candidates $allNoPasskey
+$campaignSplit = Split-NoPasskeyCandidate -Candidates $allCampaign
+$noPasskeyRows = @($noPasskeySplit.Kept)
+$noPasskeyOmitted = @($noPasskeySplit.PrivilegedOmitted)
+$noPasskeyExternalOmitted = @($noPasskeySplit.ExternalOmitted)
+$campaignRows = @($campaignSplit.Kept)
+$campaignOmitted = @($campaignSplit.PrivilegedOmitted)
+$campaignExternalOmitted = @($campaignSplit.ExternalOmitted)
 
 # Reconcile the list against UsersWithoutPasskey before anything is written. Field values
 # only -- no names -- so the warning can be pasted into a ticket or a bug report.
@@ -5068,11 +5107,13 @@ if ($privilegeSet.Complete) {
     $summary | Add-Member -NotePropertyName NoPasskeyListPath -NotePropertyValue (Resolve-Path -LiteralPath $noPasskeyListPath).Path
     $summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue $campaignOmitted.Count
     $summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue $noPasskeyOmitted.Count
+    $summary | Add-Member -NotePropertyName CampaignExternalOmitted -NotePropertyValue $campaignExternalOmitted.Count
+    $summary | Add-Member -NotePropertyName NoPasskeyExternalOmitted -NotePropertyValue $noPasskeyExternalOmitted.Count
 
     # The group-import file: the no-passkey list above, cut to licensed users, in the shape
     # Entra's own "Import members" template takes (one header line, one object ID per line).
     # Cut from $noPasskeyRows, never rebuilt, so it inherits every hold-back that list has --
-    # privileged, excluded by pattern, passkey registered, no report row -- and can only be
+    # privileged, external, excluded by pattern, passkey registered, no report row -- and can only be
     # narrower. Object IDs rather than UPNs because a UPN can change between this run and the
     # upload. The ID is checked to be GUID-shaped characters only, so nothing in this file
     # can be read as a formula or a second column; Graph's ids always are.
@@ -5119,6 +5160,10 @@ else {
     $summary | Add-Member -NotePropertyName NoPasskeyListPath -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue $null
+    # Null with the rest: whether an external user would have been held back as privileged
+    # instead is part of what could not be read.
+    $summary | Add-Member -NotePropertyName CampaignExternalOmitted -NotePropertyValue $null
+    $summary | Add-Member -NotePropertyName NoPasskeyExternalOmitted -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignGroupImportCount -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignGroupUnlicensedOmitted -NotePropertyValue $null
     $summary | Add-Member -NotePropertyName CampaignGroupLicenseUnknownOmitted -NotePropertyValue $null
@@ -5283,6 +5328,14 @@ else {
     Write-Host "  Omitted from the no-passkey export: $($noPasskeyOmitted.Count). Omitted from the SMS/voice campaign list: $($campaignOmitted.Count)." -ForegroundColor Cyan
     Write-Host '  Omitted means handled separately, NOT lower risk and NOT "does not need a passkey" -- a privileged account without one is the most exposed row in the tenant. Work those by hand from the assessment CSV, where PrivilegeSource names why each was held back.' -ForegroundColor Yellow
     Write-Host "  Coverage: $($privilegeSet.CoverageNote)" -ForegroundColor DarkGray
+
+    # Printed even at zero, so the operator who once removed them by hand can see the tool
+    # now does it. A privileged external user is counted above, not here.
+    Write-Host ''
+    Write-Host "External users held out of the lists (they cannot register a passkey in this tenant): $($noPasskeyExternalOmitted.Count) from the no-passkey export, $($campaignExternalOmitted.Count) from the SMS/voice campaign list." -ForegroundColor $(if ($noPasskeyExternalOmitted.Count -gt 0) { 'Yellow' } else { 'Cyan' })
+    if ($noPasskeyExternalOmitted.Count -gt 0) {
+        Write-Host '  They stay in the assessment CSV (ExternalUser = True). Give them Microsoft Authenticator or another surviving method in this tenant, or, where their home organization uses Microsoft Entra, trust its MFA in cross-tenant access settings.' -ForegroundColor Cyan
+    }
 
     Write-Host ''
     Write-Host "Users without a passkey, nonprivileged ($($noPasskeyRows.Count)): $noPasskeyListPath" -ForegroundColor Green

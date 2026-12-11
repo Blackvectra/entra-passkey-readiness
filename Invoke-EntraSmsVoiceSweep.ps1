@@ -817,12 +817,14 @@ end {
             # The per-tenant file itself sits beside that tenant's ReportPath, which is
             # already a column, so the path is not duplicated here.
             CampaignCandidates         = & $get 'CampaignCandidates'
-            # The wider rollout figure, and the two omitted counts, which differ: a
+            # The wider rollout figure, and the omitted counts, which differ by file: a
             # privileged user with no phone method is held back from the no-passkey list
             # and was never a candidate for the campaign list.
             NoPasskeyNonprivileged     = & $get 'NoPasskeyNonprivileged'
             NoPasskeyPrivilegedOmitted = & $get 'NoPasskeyPrivilegedOmitted'
             CampaignPrivilegedOmitted  = & $get 'CampaignPrivilegedOmitted'
+            NoPasskeyExternalOmitted   = & $get 'NoPasskeyExternalOmitted'
+            CampaignExternalOmitted    = & $get 'CampaignExternalOmitted'
             # The Entra group import file sizes the rollout that can actually be enrolled:
             # licensed users only. The two left-off counts are what a technician resolves
             # first (assign a license, or find out why the license read failed). Blank, not 0,
@@ -1143,6 +1145,7 @@ end {
         'ExternalPhoneOnly', 'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'NoPasskeyNonprivileged',
         'CampaignCandidates', 'NoPasskeyPrivilegedOmitted', 'CampaignPrivilegedOmitted',
+        'NoPasskeyExternalOmitted', 'CampaignExternalOmitted',
         'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted',
         'PrivilegeDiscoveryComplete', 'PrivilegeDiscoveryGaps',
         'CaRegistrationBlockingEnabled', 'CaPhoneNotPasskeyStrengthEnabled', 'OldestReportRowUtc',

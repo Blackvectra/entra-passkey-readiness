@@ -42,6 +42,7 @@ $script:LegacyMfaState = @{
     'u-admin'  = 'disabled'; 'u-member' = 'disabled'; 'u-safe' = 'disabled'
     'u-legacy' = 'enforced'; 'u-clear'  = 'enabled';  'u-svc'  = 'disabled'
     'u-fine'   = 'disabled'; 'u-nophone' = 'disabled'; 'u-pimgroup' = 'disabled'; 'u-owner' = 'disabled'
+    'u-b2b' = 'disabled'
 }
 $script:ThrottledOnce = @{}
 
@@ -114,6 +115,11 @@ function Invoke-MgGraphRequest {
             # A standing owner of g-helpdesk, which holds a directory role. Holds no role and
             # is in no role group, and is held back anyway: a conservative campaign exclusion.
             [PSCustomObject]@{ id='u-owner'; signInActivity=(& $act $recent); displayName='Sofia Marchetti'; userPrincipalName='sofia@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
+            # A nonprivileged B2B member with a phone and Authenticator, no passkey: everything
+            # the no-passkey and SMS/voice lists select on, and held off both because she is
+            # external. Not phone-only, so she is in no stopped count.
+            [PSCustomObject]@{ id='u-b2b'; signInActivity=(& $act $recent); displayName='Kim Ostrowski'; userPrincipalName='kim@fabrikam-example.com'; userType='Member'; accountEnabled=$true
+                               identities=@([PSCustomObject]@{ signInType='federated'; issuer='ExternalAzureAD'; issuerAssignedId=$null }) }
             [PSCustomObject]@{ id='u-off';    displayName='Disabled Person'; userPrincipalName='off@fabrikam-example.com';   userType='Member'; accountEnabled=$false }
         )}
     }
@@ -320,6 +326,10 @@ function Invoke-MgGraphRequest {
                                methodsRegistered=@('mobilePhone','microsoftAuthenticatorPush'); systemPreferredAuthenticationMethods=@('push')
                                isSystemPreferredAuthenticationMethodEnabled=$true
                                lastUpdatedDateTime='2026-08-17T03:12:44Z' }
+            [PSCustomObject]@{ id='u-b2b'; isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
+                               methodsRegistered=@('mobilePhone','microsoftAuthenticatorPush'); systemPreferredAuthenticationMethods=@('push')
+                               isSystemPreferredAuthenticationMethodEnabled=$true
+                               lastUpdatedDateTime='2026-08-17T03:12:44Z' }
             # Ingrid is external and holds only a phone: the separate external group, not in
             # BlockedAtRetirement, because she cannot register a passkey here yet.
             [PSCustomObject]@{ id='u-pimgroup'; isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
@@ -394,7 +404,7 @@ Describe 'A default run against a stubbed tenant' {
     It 'reconciles the no-passkey lists with the users without a passkey, and warns of no gap' {
         # Kept + held back is every user without a passkey except the pattern-excluded. The
         # run checks this itself and warns per unlisted user; a reconciling tenant prints none.
-        $listed = $script:Summary.NoPasskeyNonprivileged + $script:Summary.NoPasskeyPrivilegedOmitted
+        $listed = $script:Summary.NoPasskeyNonprivileged + $script:Summary.NoPasskeyPrivilegedOmitted + $script:Summary.NoPasskeyExternalOmitted
         $listed | Should -BeLessOrEqual $script:Summary.UsersWithoutPasskey
         $listed | Should -BeGreaterOrEqual ($script:Summary.UsersWithoutPasskey - $script:Summary.UsersExcludedByPattern)
         "$script:StdOut$script:StdErr" | Should -Not -Match 'on neither no-passkey list'
@@ -692,6 +702,27 @@ Describe 'A default run against a stubbed tenant' {
             $campaign.UserPrincipalName | Should -Not -Contain $row.UserPrincipalName
             $wider.UserPrincipalName | Should -Not -Contain $row.UserPrincipalName
         }
+    }
+
+    It 'holds external users out of all three targeting exports, and counts them per file' {
+        # Kim is a nonprivileged B2B member with a phone and no passkey: on both lists by
+        # every other rule. Ingrid is external and also PIM for Groups eligible, so she is
+        # counted as privileged only -- privileged wins, and nobody is in two buckets.
+        $campaign = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_SmsVoiceUsers_NoPasskey.csv'))
+        $wider = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_NoPasskey_Nonprivileged.csv'))
+        $import = @(Get-Content -LiteralPath (Join-Path $script:OutDir 'assessment_CampaignGroup_Import.csv'))
+        foreach ($upn in 'kim@fabrikam-example.com', 'ingrid@fabrikam-example.com') {
+            $campaign.UserPrincipalName | Should -Not -Contain $upn
+            $wider.UserPrincipalName | Should -Not -Contain $upn
+        }
+        foreach ($id in 'u-b2b', 'u-pimgroup') { $import | Should -Not -Contain $id }
+
+        $script:Summary.NoPasskeyExternalOmitted | Should -Be 1
+        $script:Summary.CampaignExternalOmitted | Should -Be 1
+        # The counts are the files' row counts, and the omitted buckets are the rest.
+        $script:Summary.NoPasskeyNonprivileged | Should -Be $wider.Count
+        $script:Summary.CampaignCandidates | Should -Be $campaign.Count
+        $script:StdOut | Should -Match 'External users held out of the lists \(they cannot register a passkey in this tenant\): 1 from the no-passkey export, 1 from the SMS/voice campaign list\.'
     }
 
     It 'keeps privileged users visible and identified in the tenant-wide assessment' {
@@ -1203,6 +1234,11 @@ Describe 'A run whose privilege discovery fails' {
         $script:DenySummary.CampaignCandidates | Should -BeNullOrEmpty
         $script:DenySummary.NoPasskeyNonprivileged | Should -BeNullOrEmpty
         $script:DenySummary.PrivilegedUsersFound | Should -BeNullOrEmpty
+        # Whether an external user would have been held back as privileged instead is part of
+        # what could not be read, so the external counts are unknown too.
+        $script:DenySummary.PSObject.Properties.Name | Should -Contain 'NoPasskeyExternalOmitted'
+        $script:DenySummary.NoPasskeyExternalOmitted | Should -BeNullOrEmpty
+        $script:DenySummary.CampaignExternalOmitted | Should -BeNullOrEmpty
         # A zero here would read as a measured result rather than a missing one.
         $script:DenySummary.CampaignCandidates | Should -Not -Be 0
     }
