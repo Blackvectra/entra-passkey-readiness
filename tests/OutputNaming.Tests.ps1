@@ -16,7 +16,10 @@ BeforeAll {
             'Get-DefaultOutputPath'
         ))
 
-    $script:Date = [datetime]'2026-08-18T09:14:22Z'
+    # UTC-kind, as the script passes $assessmentStartUtc, which names the file by its UTC date.
+    # [datetime]'...Z' converts to local time, so these dates moved by a day east of UTC+3 or
+    # west of UTC-9, and the tests passed only on a machine near UTC.
+    $script:Date = [datetime]::new(2026, 8, 18, 9, 14, 22, [System.DateTimeKind]::Utc)
     $script:Guid = 'c0ffee00-1111-4222-8333-444455556666'
 
     # A real, resolvable base -- not a hardcoded Windows drive letter, which Join-Path
@@ -95,18 +98,18 @@ Describe 'Get-DefaultOutputPath' {
 
     It 'names the file by date, not time, so a same-day re-run replaces rather than multiplies' {
         $morning = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]'2026-08-18T09:00:00Z')
+            -RunDate ([datetime]::new(2026, 8, 18, 9, 0, 0, [System.DateTimeKind]::Utc))
         $evening = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]'2026-08-18T21:00:00Z')
+            -RunDate ([datetime]::new(2026, 8, 18, 21, 0, 0, [System.DateTimeKind]::Utc))
 
         $morning | Should -Be $evening
     }
 
     It 'gives a different day a different file, so runs stay side by side' {
         $day1 = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]'2026-08-18T09:00:00Z')
+            -RunDate ([datetime]::new(2026, 8, 18, 9, 0, 0, [System.DateTimeKind]::Utc))
         $day2 = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]'2026-08-19T09:00:00Z')
+            -RunDate ([datetime]::new(2026, 8, 19, 9, 0, 0, [System.DateTimeKind]::Utc))
 
         $day1 | Should -Not -Be $day2
     }

@@ -467,7 +467,9 @@ function Get-SignInAge {
     if (-not $stamp) { return $script:SignInAgeNever }
 
     try { $when = [datetime]$stamp } catch { return $script:SignInAgeUnavailable }
-    return [int][math]::Max(0, ($Now - $when.ToUniversalTime()).TotalDays)
+    # Whole days elapsed, truncated: TotalDays cast to [int] rounded 89.5 days up to 90 and
+    # flagged a user STALE while still inside the StaleSignInDays window.
+    return [math]::Max(0, ($Now - $when.ToUniversalTime()).Days)
 }
 
 # Resolve-TenantIdentifier lives in EntraSmsVoice.TenantProfile.ps1, loaded above.

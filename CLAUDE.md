@@ -47,6 +47,9 @@ Invoke-Pester -Path ./tests -FullNameFilter '*Test-OnlyPhoneBasedMfa*'
 # Regenerate the published samples — required if you change the risk model,
 # the remediation wording, or any CSV schema
 ./examples/New-ExampleOutput.ps1
+
+# CI also runs the suite either side of UTC; reproduce a zone-only failure with
+TZ=Pacific/Auckland ./tools/Invoke-Checks.ps1   # or America/Chicago; Linux and macOS only
 ```
 
 `tools/Invoke-Checks.ps1` is what CI and the `.githooks/pre-push` hook run (enable with `git config core.hooksPath .githooks`). It throws when either module is missing, because an absent analyzer can otherwise look like a clean run. Use it, not hand-run `Invoke-ScriptAnalyzer`, as the verdict before committing.
@@ -184,7 +187,7 @@ These are the recurring failure modes in this repository; most have a test guard
 - **A numerator and denominator drawn from different populations.** Risk-band counts run over `$candidateRows` (migration candidates, excluding `Excluded`); tenant-wide figures run over `$rows` (every enabled user). Mixing them reported a tenant as further behind than it was. Name the population in the field name and assert which variable the expression reads.
 - **A failed read is not an empty answer.** The same idea as the next item, one level up: a refused or partial Graph read must surface as a gap and withhold what depends on it, never fall through as zero results.
 - **Unknown is not absent.** A user with no row in the registration report has an *unknown* state, not an empty one. Those rows read `(no row in registration report)` and are counted in `UsersMissingFromReport`, never folded into a "does not have X" figure.
-- **Dates that pass.** The deadlines are hardcoded and the code branches on the current date, so a test can pass the day it is written and fail months later with no commit to blame. Crossing 2026-09-01 broke the sample-reproducibility check. CI therefore runs weekly (`cron: '17 6 * * 1'`) as well as on push. When adding date-dependent wording, thread an injectable clock (`-Now`) through the function rather than calling `Get-Date` inside it, so tests and samples are reproducible.
+- **Dates that pass.** The deadlines are hardcoded and the code branches on the current date, so a test can pass the day it is written and fail months later with no commit to blame. Crossing 2026-09-01 broke the sample-reproducibility check. CI therefore runs weekly (`cron: '17 6 * * 1'`) as well as on push. When adding date-dependent wording, thread an injectable clock (`-Now`) through the function rather than calling `Get-Date` inside it, so tests and samples are reproducible. Count days with `.Days`, never `[int]` on `TotalDays`, which rounds by time of day (a test fails the build on it); count days to a date from `$now.Date`. `[datetime]'...Z'` is local time, so a test or sample meaning a UTC instant builds a UTC-kind value, and one meaning a local time of day builds a Local-kind one.
 - **Paginating forever.** `Get-GraphCollection` tracks seen `@odata.nextLink` values in a `HashSet` and throws on a repeat, plus a `-MaxPages` ceiling.
 - **Following a next page anywhere.** `@odata.nextLink` is followed only when it is HTTPS on the first request's host and port with no user info; anything else throws. The Graph SDK does not send the token elsewhere (observed on 2.41.2), but it does send the request, and the reply would be read as tenant data.
 - **Case and locale.** PowerShell `-in`/`-contains` are case-insensitive (relied on, so a tenant returning `FIDO2SecurityKey` still matches). `[datetime]'...Z'` converts to local time. `Sort-Object` breaks ties alphabetically.

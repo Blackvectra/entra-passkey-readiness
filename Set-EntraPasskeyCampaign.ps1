@@ -909,7 +909,7 @@ if ($audienceRows[0].PSObject.Properties.Name -notcontains 'UserId') { throw "Th
 $badIds = @($audienceRows | Where-Object { [string]$_.UserId -notmatch $script:GuidPattern })
 if ($badIds.Count -gt 0) { throw "$($badIds.Count) audience row(s) have a UserId that is not an object ID. Nothing was changed." }
 $audienceIds = @($audienceRows | ForEach-Object { ([string]$_.UserId).ToLowerInvariant() } | Sort-Object -Unique)
-$audienceAgeDays = [int]((Get-Date) - $audienceFile.LastWriteTime).TotalDays
+$audienceAgeDays = ((Get-Date) - $audienceFile.LastWriteTime).Days
 if ($audienceAgeDays -gt 7) {
     Write-Warning "The audience file is $audienceAgeDays days old. People have joined and left since; consider regenerating it first."
 }

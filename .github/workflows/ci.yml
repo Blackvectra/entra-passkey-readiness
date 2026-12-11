@@ -27,12 +27,31 @@ jobs:
     # pre-push hook run, so CI cannot drift from the local definition of green.
     # Windows is a leg in its own right, not a courtesy: the operator runs this tool
     # there, and Protect-OutputFile's NTFS ACL path is only exercised on Windows.
-    name: Checks (${{ matrix.os }})
+    #
+    # The two extra Ubuntu legs set the local time zone either side of UTC. Every runner is
+    # UTC by default, and a day count that depends on the time of day or the zone passes
+    # there: the retirement countdown read 52 days on an afternoon run in Chicago and 53 in
+    # the morning, and CI could not see it. TZ is read when pwsh starts, and Windows ignores
+    # it, so these legs are Ubuntu only. tz is a matrix dimension, not only an include key:
+    # an include that adds a new key merges into the existing ubuntu leg instead of adding
+    # one, and the second would then overwrite the first. zone names the artifact, which
+    # cannot hold the slash in a zone name.
+    name: Checks (${{ matrix.os }}${{ matrix.zone && format(', {0}', matrix.tz) || '' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        tz: [UTC]
+        include:
+          - os: ubuntu-latest
+            tz: Pacific/Auckland
+            zone: auckland
+          - os: ubuntu-latest
+            tz: America/Chicago
+            zone: chicago
+    env:
+      TZ: ${{ matrix.tz }}
     defaults:
       run:
         shell: pwsh
@@ -63,7 +82,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pester-results-${{ matrix.os }}
+          name: pester-results-${{ matrix.os }}${{ matrix.zone && format('-{0}', matrix.zone) || '' }}
           path: testResults.xml
 
   redaction:
