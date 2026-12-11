@@ -50,6 +50,7 @@ Invoke-Pester -Path ./tests -FullNameFilter '*Test-OnlyPhoneBasedMfa*'
 
 # CI also runs the suite either side of UTC; reproduce a zone-only failure with
 TZ=Pacific/Auckland ./tools/Invoke-Checks.ps1   # or America/Chicago; Linux and macOS only
+./tools/Invoke-Checks.ps1 -AllZones             # all three CI zones in turn; Linux and macOS only
 ```
 
 `tools/Invoke-Checks.ps1` is what CI and the `.githooks/pre-push` hook run (enable with `git config core.hooksPath .githooks`). It throws when either module is missing, because an absent analyzer can otherwise look like a clean run. Use it, not hand-run `Invoke-ScriptAnalyzer`, as the verdict before committing.

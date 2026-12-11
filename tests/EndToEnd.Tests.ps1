@@ -981,7 +981,10 @@ Describe 'A run with no -OutputPath' {
         if (-not (Test-Path -LiteralPath $pwshPath)) { $pwshPath = 'pwsh' }
 
         $script:RepoRoot = Split-Path -Parent (Get-AssessmentScriptPath)
-        $script:DefaultLabel = 'EndToEndDefaultPathTest'
+        # Unique per run: this run writes into the repository's own reports\ folder, and two
+        # suites run side by side (one per time zone) once shared a fixed name there, so the
+        # first to finish deleted the other's files before it could assert on them.
+        $script:DefaultLabel = 'EndToEndDefaultPathTest-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
         $script:DefaultReportsDir = Join-Path $script:RepoRoot (Join-Path 'reports' $script:DefaultLabel)
         Remove-Item -LiteralPath $script:DefaultReportsDir -Recurse -Force -ErrorAction SilentlyContinue
 

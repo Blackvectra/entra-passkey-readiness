@@ -377,6 +377,21 @@ Describe 'Line endings and file modes survive a commit' {
         $notExecutable | Should -BeNullOrEmpty -Because "git must store these as 100755: $($notExecutable -join ', ')"
     }
 
+    It 'runs -AllZones in exactly the time zones CI runs' {
+        # A zone added to the CI matrix and not to -AllZones would leave a failure that only
+        # CI can show, which is what the local run exists to prevent.
+        . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+        $local = @(Get-ScriptArrayVariable -Path (Join-Path $script:RepoRoot 'tools/Invoke-Checks.ps1') -Name 'zones')
+        $workflow = Get-ChildItem -LiteralPath (Join-Path $script:RepoRoot '.github/workflows') -File |
+            Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match 'Invoke-Checks\.ps1' } |
+            Select-Object -First 1
+        $workflow | Should -Not -BeNullOrEmpty
+        $ci = @(Select-String -LiteralPath $workflow.FullName -Pattern '^\s+(?:-\s+)?tz:\s*\[?([^\]\s]+)\]?\s*$' |
+                ForEach-Object { $_.Matches[0].Groups[1].Value })
+        $ci.Count | Should -BeGreaterThan 1
+        @($local | Sort-Object) | Should -Be @($ci | Sort-Object -Unique)
+    }
+
     It 'gives the executable PowerShell entry point a shebang' {
         # Without one, bash runs the file as a shell script and fails on the comment block.
         $first = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'tools/Invoke-Checks.ps1') -TotalCount 1
