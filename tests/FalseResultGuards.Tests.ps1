@@ -324,6 +324,7 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
                 'Get-PropertyValue'
                 'Test-RowFlag'
                 'Get-RemediationStep'
+                'Get-RetirementWording'
                 'Get-TicketNextStep'
                 'Test-NeedsTicket'
                 'New-TicketExport'
@@ -606,6 +607,41 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             $path = Join-Path $script:TicketDir 'external-privileged-report_Tickets.csv'
             $null = New-TicketExport -Rows @($row) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
             @(Import-Csv -LiteralPath $path)[0].Description | Should -Match 'Privileged access: admin per registration report'
+        }
+
+        It 'gives a privileged external user who holds a surviving method the external advice too' {
+            # Not phone-only, so not stopped at retirement, but the privileged ticket's FIDO2
+            # step is still one they cannot follow here. The row's own NextStep is the
+            # privileged passkey instruction in an export from before this change, so the
+            # ticket must not take its Next step from the row.
+            $row = New-HighRow -Name 'Partner' -Blocked $false -Admin $true
+            $row.Risk = 'Critical'
+            $row.NextStep = 'Schedule a session and register a FIDO2 security key or platform passkey.'
+            $row | Add-Member -NotePropertyName RetirementDate -NotePropertyValue '2027-07-01'
+            $row | Add-Member -NotePropertyName ExternalUser -NotePropertyValue $true
+            $row | Add-Member -NotePropertyName PrivilegeSource -NotePropertyValue 'Exchange Administrator'
+            $path = Join-Path $script:TicketDir 'external-privileged-surviving_Tickets.csv'
+            $null = New-TicketExport -Rows @($row) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            $t = @(Import-Csv -LiteralPath $path)[0]
+            $t.Description | Should -Match 'PRIVILEGED EXTERNAL USER WITH A PHONE METHOD'
+            $t.Description | Should -Not -Match 'ONLY A PHONE'
+            $t.Description | Should -Not -Match 'PRIVILEGED ACCOUNT AT RISK'
+            $t.Description | Should -Not -Match 'FIDO2 security key'
+            $t.Description | Should -Match 'Privileged access: Exchange Administrator'
+            $t.Description | Should -Match 'passkeys-fido2#known-issues'
+            ($t.Description -replace '\s+', ' ') | Should -Match 'already hold'
+            $t.Summary | Should -Match '^MFA method migration \(privileged external user\)'
+            $t.Priority | Should -Be 'P1 - Critical'
+            $t.DueDate | Should -Be '2027-07-01'
+        }
+
+        It 'leaves an internal privileged user on the privileged ticket' {
+            $row = New-HighRow -Name 'Admin' -Blocked $false -Admin $true
+            $row.Risk = 'Critical'
+            $row | Add-Member -NotePropertyName ExternalUser -NotePropertyValue $false
+            $path = Join-Path $script:TicketDir 'internal-privileged_Tickets.csv'
+            $null = New-TicketExport -Rows @($row) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            @(Import-Csv -LiteralPath $path)[0].Description | Should -Match 'PRIVILEGED ACCOUNT AT RISK'
         }
 
         It 'names external users apart from the stranded in a batched ticket' {
