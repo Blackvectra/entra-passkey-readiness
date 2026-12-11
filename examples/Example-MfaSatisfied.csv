@@ -1,0 +1,6 @@
+﻿"DisplayName","UserPrincipalName","UserType","ExternalUser","IsAdmin","SurvivingMfaMethods","PasskeyMethods","PhoneMethodsRegistered","DaysSinceLastSignIn","UserId"
+"Marguerite Delacroix","marguerite.delacroix@fabrikam-example.com","Member","False","False","softwareOneTimePasscode","","","620","11111111-aaaa-4bbb-8ccc-000000000009"
+"Tobias Lindqvist","tobias.lindqvist@fabrikam-example.com","Member","False","False","softwareOneTimePasscode","","","4","11111111-aaaa-4bbb-8ccc-000000000006"
+"Break Glass 01","breakglass01@fabrikam-example.onmicrosoft.com","Member","False","True","fido2SecurityKey","fido2SecurityKey","","4","11111111-aaaa-4bbb-8ccc-000000000012"
+"Nadia Ferreira","nadia.ferreira@fabrikam-example.com","Member","False","True","microsoftAuthenticatorPush; passKeyDeviceBound","passKeyDeviceBound","","4","11111111-aaaa-4bbb-8ccc-000000000010"
+"Emeka Osondu","emeka.osondu@fabrikam-example.com","Member","False","False","windowsHelloForBusiness","","mobilePhone","4","11111111-aaaa-4bbb-8ccc-000000000011"

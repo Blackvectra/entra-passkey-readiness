@@ -645,6 +645,35 @@ Describe 'A default run against a stubbed tenant' {
         }
     }
 
+    It 'writes who satisfies MFA and who needs setup for every known user, without -IncludeUnaffected' {
+        # The default run, not -IncludeUnaffected: the two files cover the whole tenant even
+        # though the assessment CSV carries only affected users.
+        $satisfied = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_MfaSatisfied.csv'))
+        $needs = @(Import-Csv -LiteralPath (Join-Path $script:OutDir 'assessment_MfaNeedsSetup.csv'))
+
+        $satisfied.Count | Should -Be $script:Summary.UsersWithSurvivingMfa
+        $needs.Count | Should -Be $script:Summary.UsersWithoutSurvivingMfa
+        ($satisfied.Count + $needs.Count + $script:Summary.UsersMissingFromReport) | Should -Be $script:Summary.EnabledUsersAssessed
+
+        # Disjoint, and nobody missing from the report is in either.
+        @($satisfied.UserId | Where-Object { $_ -in $needs.UserId }).Count | Should -Be 0
+        @($satisfied + $needs | Where-Object { $_.AllMethodsRegistered -eq '(no row in registration report)' }).Count | Should -Be 0
+
+        # More satisfied users than the default assessment CSV carries: the passkey holders
+        # outside every retiring scope are in the file and not in the CSV.
+        $csvIds = @(Import-Csv -LiteralPath $script:CsvPath).UserId
+        @($satisfied | Where-Object { $_.UserId -notin $csvIds }).Count | Should -BeGreaterThan 0
+
+        foreach ($row in $satisfied) { $row.SurvivingMfaMethods | Should -Not -BeNullOrEmpty }
+        foreach ($row in $needs) { $row.Gap | Should -Not -BeNullOrEmpty; $row.RegisterThis | Should -Not -BeNullOrEmpty }
+
+        $script:Summary.MfaSatisfiedPath | Should -Match '_MfaSatisfied\.csv$'
+        $script:Summary.MfaNeedsSetupPath | Should -Match '_MfaNeedsSetup\.csv$'
+        $script:StdOut | Should -Match 'Holding one:\s+\S+_MfaSatisfied\.csv'
+        $script:StdOut | Should -Match 'Holding none:\s+\S+_MfaNeedsSetup\.csv'
+        $script:StdOut | Should -Match '1 user\(s\) with no row in the registration report are in neither file'
+    }
+
     It 'leaves users with no registration row out of both passkey figures' {
         # Unknown is not absent. The three terms must account for every enabled user.
         ($script:Summary.UsersWithPasskey +

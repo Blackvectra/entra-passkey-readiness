@@ -1851,6 +1851,104 @@ function Get-SurvivingMfaMethodList {
     return ($found -join '; ')
 }
 
+# The two MFA coverage files. Both are read by somebody deciding whom to contact, so the
+# columns lead with what that person needs and stop before anything they would not use.
+$script:MfaSatisfiedColumns = @(
+    'DisplayName', 'UserPrincipalName', 'UserType', 'ExternalUser', 'IsAdmin',
+    'SurvivingMfaMethods', 'PasskeyMethods', 'PhoneMethodsRegistered', 'DaysSinceLastSignIn', 'UserId'
+)
+$script:MfaNeedsSetupColumns = @(
+    'Gap', 'RegisterThis', 'DisplayName', 'UserPrincipalName', 'UserType', 'ExternalUser', 'IsAdmin',
+    'PrivilegeSource', 'BlockedAtRetirement', 'RetirementDate', 'AllMethodsRegistered', 'DaysSinceLastSignIn', 'UserId'
+)
+
+function Get-MfaCoverage {
+    # Splits every enabled user into the three answers to "who can satisfy MFA once SMS and
+    # voice are retired": a surviving method is registered, none is, or the registration
+    # report has no row so nobody knows. The summary counts and the two files are both taken
+    # from what this returns, so a count quoted from the console is the row count of the file.
+    #
+    # Unknown users go in neither file. Putting them in NeedsSetup would tell an account
+    # manager to chase somebody who may be fine; leaving them out silently would let the two
+    # files read as the whole tenant. They are returned as a count, and the console says so.
+    #
+    # Registration only. Nothing here says the method is used, so neither file is "ready".
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows)
+
+    $satisfied = [System.Collections.Generic.List[object]]::new()
+    $needsSetup = [System.Collections.Generic.List[object]]::new()
+    $unknown = 0
+
+    foreach ($row in $Rows) {
+        $all = [string](Get-PropertyValue $row 'AllMethodsRegistered')
+        if ($all -eq $script:NoReportRowMarker) { $unknown++; continue }
+
+        $external = Test-RowFlag (Get-PropertyValue $row 'ExternalUser')
+        $admin = Test-RowFlag (Get-PropertyValue $row 'IsAdmin')
+        $surviving = [string](Get-PropertyValue $row 'SurvivingMfaMethods')
+
+        if ($surviving) {
+            $satisfied.Add([PSCustomObject][ordered]@{
+                    DisplayName            = Get-PropertyValue $row 'DisplayName'
+                    UserPrincipalName      = Get-PropertyValue $row 'UserPrincipalName'
+                    UserType               = Get-PropertyValue $row 'UserType'
+                    ExternalUser           = $external
+                    IsAdmin                = $admin
+                    SurvivingMfaMethods    = $surviving
+                    PasskeyMethods         = Get-PropertyValue $row 'PasskeyMethods'
+                    PhoneMethodsRegistered = Get-PropertyValue $row 'PhoneMethodsRegistered'
+                    DaysSinceLastSignIn    = Get-PropertyValue $row 'DaysSinceLastSignIn'
+                    UserId                 = Get-PropertyValue $row 'UserId'
+                })
+            continue
+        }
+
+        # Why they cannot satisfy MFA, in the words an account manager can repeat. Three
+        # different conversations: losing the phone, never having had anything, and holding
+        # only methods (email, a temporary access pass) that do not count on their own.
+        $phone = [string](Get-PropertyValue $row 'PhoneMethodsRegistered')
+        $retirementDate = [string](Get-PropertyValue $row 'RetirementDate')
+        $gap = if ($phone) {
+            if ($retirementDate) { "SMS or voice is their only MFA method; it is retired for them on $retirementDate" } else { 'SMS or voice is their only MFA method' }
+        }
+        elseif ([string]::IsNullOrWhiteSpace($all)) { 'No MFA method registered' }
+        else { 'No method that satisfies MFA on its own' }
+
+        # External first, privileged second: a passkey cannot be registered for an external
+        # user in this tenant (Learn, passkey known issues), so the privileged instruction
+        # would be one they cannot follow. The same order every other external surface uses.
+        $privilegeSource = [string](Get-PropertyValue $row 'PrivilegeSource')
+        $privileged = $admin -or ($privilegeSource -and $privilegeSource -ne '(not determined)')
+        $registerThis = if ($external) {
+            'Microsoft Authenticator or another surviving method in this tenant, or trust MFA from their home tenant (a passkey could not be registered for external users here when assessed)'
+        }
+        elseif ($privileged) { 'A FIDO2 security key or platform passkey, set up with the user directly' }
+        else { 'A passkey or Microsoft Authenticator' }
+
+        $needsSetup.Add([PSCustomObject][ordered]@{
+                Gap                  = $gap
+                RegisterThis         = $registerThis
+                DisplayName          = Get-PropertyValue $row 'DisplayName'
+                UserPrincipalName    = Get-PropertyValue $row 'UserPrincipalName'
+                UserType             = Get-PropertyValue $row 'UserType'
+                ExternalUser         = $external
+                IsAdmin              = $admin
+                PrivilegeSource      = $privilegeSource
+                BlockedAtRetirement  = Test-RowFlag (Get-PropertyValue $row 'BlockedAtRetirement')
+                RetirementDate       = $retirementDate
+                AllMethodsRegistered = $all
+                DaysSinceLastSignIn  = Get-PropertyValue $row 'DaysSinceLastSignIn'
+                UserId               = Get-PropertyValue $row 'UserId'
+            })
+    }
+
+    return [PSCustomObject]@{
+        Satisfied  = $satisfied.ToArray()
+        NeedsSetup = $needsSetup.ToArray()
+        Unknown    = $unknown
+    }
+}
+
 function Get-PasskeyMethodList {
     # Which of a user's registered methods are passkeys, as a sorted, semicolon-joined
     # string, or empty when none are. Empty rather than 'None' so a reader can filter the
@@ -5001,6 +5099,8 @@ $phonePreferredLabels = @($script:PreferredMethodValues |
     Where-Object { Test-PreferredMethodIsPhone -Raw $_ } |
     ForEach-Object { Get-FriendlyMethodName $_ })
 
+$mfaCoverage = Get-MfaCoverage -Rows $rows
+
 $summary = [PSCustomObject][ordered]@{
     TenantId                   = $graphContext.TenantId
     AssessmentTimeUtc          = $assessmentStartUtc.ToString('o')
@@ -5101,10 +5201,10 @@ $summary = [PSCustomObject][ordered]@{
     # EnabledUsersAssessed. "Without" is wider than BlockedAtRetirement: it also holds users
     # with no MFA method at all, and external and excluded users, who are not stopped by
     # the retirement because there is no phone to lose or they are counted elsewhere.
-    UsersWithSurvivingMfa      = @($rows | Where-Object { $_.SurvivingMfaMethods }).Count
-    UsersWithoutSurvivingMfa   = @($rows | Where-Object {
-        -not $_.SurvivingMfaMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
-    }).Count
+    # Taken from Get-MfaCoverage, which also builds the two coverage files, so each count is
+    # the row count of the file it describes.
+    UsersWithSurvivingMfa      = $mfaCoverage.Satisfied.Count
+    UsersWithoutSurvivingMfa   = $mfaCoverage.NeedsSetup.Count
     # The headline operational number: users who hit the blocking registration prompt on
     # 2027-02-01 because a phone is the only thing they have that satisfies MFA. Narrower
     # than the risk bands, and the one to drive to zero before the date.
@@ -5189,6 +5289,18 @@ $actionListRows = @(New-ActionList -Rows $rows)
 Export-AssessmentCsv -Data $actionListRows -Path $actionListPath -HeaderWhenEmpty $script:ActionListColumns -SkipAclHardening:$SkipAclHardening
 $summary | Add-Member -NotePropertyName ActionListPath -NotePropertyValue (Resolve-Path -LiteralPath $actionListPath).Path
 Write-Host "Action list ($($actionListRows.Count) users, attach this to a ticket): $actionListPath" -ForegroundColor Green
+
+# Who can satisfy MFA once SMS and voice are retired, and who needs something set up. Written
+# on every run from every enabled user, so -IncludeUnaffected is not needed to get the whole
+# tenant. Both are user lists with registered methods -- NeedsSetup is a list of who cannot
+# satisfy MFA -- so they are written like every other export, restricted to the owner.
+$stem = [System.IO.Path]::ChangeExtension($OutputPath, $null).TrimEnd('.')
+$mfaSatisfiedPath = $stem + '_MfaSatisfied.csv'
+$mfaNeedsSetupPath = $stem + '_MfaNeedsSetup.csv'
+Export-AssessmentCsv -Data $mfaCoverage.Satisfied -Path $mfaSatisfiedPath -HeaderWhenEmpty $script:MfaSatisfiedColumns -SkipAclHardening:$SkipAclHardening
+Export-AssessmentCsv -Data $mfaCoverage.NeedsSetup -Path $mfaNeedsSetupPath -HeaderWhenEmpty $script:MfaNeedsSetupColumns -SkipAclHardening:$SkipAclHardening
+$summary | Add-Member -NotePropertyName MfaSatisfiedPath -NotePropertyValue (Resolve-Path -LiteralPath $mfaSatisfiedPath).Path
+$summary | Add-Member -NotePropertyName MfaNeedsSetupPath -NotePropertyValue (Resolve-Path -LiteralPath $mfaNeedsSetupPath).Path
 
 # The two actionable no-passkey exports, written on every run for the same reason the action
 # list is: both are derived from rows already in memory and cost no Graph call.
@@ -5486,7 +5598,12 @@ Write-Host 'MFA beyond SMS and voice' -ForegroundColor Magenta
 Write-Host "  Users holding one                  $($summary.UsersWithSurvivingMfa)   (Authenticator, passkey, FIDO2, Windows Hello, OATH, certificate, ...)" -ForegroundColor Cyan
 Write-Host "  Users holding none                 $($summary.UsersWithoutSurvivingMfa)   (a phone only, or no MFA method at all)" -ForegroundColor Cyan
 Write-Host "  With + without + unknown = $($summary.UsersWithSurvivingMfa) + $($summary.UsersWithoutSurvivingMfa) + $($summary.UsersMissingFromReport) = $($summary.EnabledUsersAssessed) enabled users assessed." -ForegroundColor DarkGray
-Write-Host '  Registered methods, not usage. The per-user list is the SurvivingMfaMethods column; -IncludeUnaffected writes every user.' -ForegroundColor DarkGray
+Write-Host '  Registered methods, not usage.' -ForegroundColor DarkGray
+Write-Host "  Holding one:  $($summary.MfaSatisfiedPath)" -ForegroundColor Green
+Write-Host "  Holding none: $($summary.MfaNeedsSetupPath)" -ForegroundColor Green
+if ($mfaCoverage.Unknown -gt 0) {
+    Write-Host "  $($mfaCoverage.Unknown) user(s) with no row in the registration report are in neither file; check them in the Entra portal." -ForegroundColor Yellow
+}
 
 # Privileged accounts, and whether the question was answered at all.
 if (-not $privilegeSet.Complete) {

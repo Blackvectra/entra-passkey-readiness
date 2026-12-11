@@ -78,8 +78,13 @@ Describe 'The column and the counts' {
     }
 
     It 'counts over every enabled user, and leaves unknown users out of both counts' {
-        $script:AssessmentText | Should -Match 'UsersWithSurvivingMfa\s+=\s+@\(\$rows \| Where-Object \{ \$_\.SurvivingMfaMethods \}\)\.Count'
-        $script:AssessmentText | Should -Match '(?s)UsersWithoutSurvivingMfa\s+=\s+@\(\$rows \| Where-Object \{\s+-not \$_\.SurvivingMfaMethods -and \$_\.AllMethodsRegistered -ne \$script:NoReportRowMarker'
+        # Both counts now come from Get-MfaCoverage, which also writes the two coverage files
+        # (tests/MfaCoverage.Tests.ps1 covers its split); here, that it is given every
+        # enabled user ($rows) and that it keeps unknown users out of both lists.
+        $script:AssessmentText | Should -Match '\$mfaCoverage = Get-MfaCoverage -Rows \$rows\b'
+        $script:AssessmentText | Should -Match 'UsersWithSurvivingMfa\s+= \$mfaCoverage\.Satisfied\.Count'
+        $script:AssessmentText | Should -Match 'UsersWithoutSurvivingMfa\s+= \$mfaCoverage\.NeedsSetup\.Count'
+        $script:AssessmentText | Should -Match 'if \(\$all -eq \$script:NoReportRowMarker\) \{ \$unknown\+\+; continue \}'
     }
 
     It 'carries both counts through the sweep: on the row and in the columns written' {

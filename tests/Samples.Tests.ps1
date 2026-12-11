@@ -353,6 +353,8 @@ Describe 'The samples are reproducible' {
             'Example-ActionList.csv'
             'Example-NoPasskeyNonprivileged.csv'
             'Example-SmsVoiceNoPasskey.csv'
+            'Example-MfaSatisfied.csv'
+            'Example-MfaNeedsSetup.csv'
             'Example-Tickets.csv'
             'Example-Report.html'
             'Example-EstateReport.html'
@@ -439,6 +441,8 @@ Describe 'The empty-file headers match the published schema' {
     It 'has <Name> equal to the header of <Sample>' -ForEach @(
         @{ Name = 'AssessmentColumns'; Sample = 'Example-MigrationImpact.csv' }
         @{ Name = 'ActionListColumns'; Sample = 'Example-ActionList.csv' }
+        @{ Name = 'MfaSatisfiedColumns'; Sample = 'Example-MfaSatisfied.csv' }
+        @{ Name = 'MfaNeedsSetupColumns'; Sample = 'Example-MfaNeedsSetup.csv' }
     ) {
         $examples = Join-Path (Split-Path -Parent $PSScriptRoot) 'examples'
         $header = @(Get-Content -LiteralPath (Join-Path $examples $Sample) -TotalCount 1)[0].TrimStart([char]0xFEFF)

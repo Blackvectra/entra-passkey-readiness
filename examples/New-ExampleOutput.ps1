@@ -50,6 +50,7 @@ $examplesDir = (Resolve-Path -LiteralPath $OutputDirectory).Path
         'Test-OnlyPhoneBasedMfa'
         'Get-PasskeyMethodList'
         'Get-SurvivingMfaMethodList'
+        'Get-MfaCoverage'
         'Get-NoPasskeyCandidate'
         'Split-NoPasskeyCandidate'
         'ConvertTo-SafeHtml'
@@ -333,10 +334,9 @@ $summary = [PSCustomObject][ordered]@{
     UsersWithoutPasskey        = @($rows | Where-Object {
         -not $_.PasskeyMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
     }).Count
-    UsersWithSurvivingMfa      = @($rows | Where-Object { $_.SurvivingMfaMethods }).Count
-    UsersWithoutSurvivingMfa   = @($rows | Where-Object {
-        -not $_.SurvivingMfaMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
-    }).Count
+    # The same function that writes the two coverage samples below, as in the script.
+    UsersWithSurvivingMfa      = (Get-MfaCoverage -Rows $rows).Satisfied.Count
+    UsersWithoutSurvivingMfa   = (Get-MfaCoverage -Rows $rows).NeedsSetup.Count
     # Backfilled below, once the campaign list has actually been built, so the sample
     # cannot claim a count its own published CSV does not contain.
     CampaignCandidates         = 0
@@ -421,6 +421,15 @@ $summary | Add-Member -NotePropertyName NoPasskeyExternalOmitted -NotePropertyVa
 $summary | Add-Member -NotePropertyName CampaignExternalOmitted -NotePropertyValue @($campaignSplit.ExternalOmitted).Count
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryComplete -NotePropertyValue $true
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryGaps -NotePropertyValue ''
+
+# Who can satisfy MFA once SMS and voice are retired, and who needs something set up,
+# through the function a real run calls.
+$mfaCoverage = Get-MfaCoverage -Rows $rows
+$scriptPath = Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1'
+Export-AssessmentCsv -Data $mfaCoverage.Satisfied -Path (Join-Path $examplesDir 'Example-MfaSatisfied.csv') `
+    -HeaderWhenEmpty (Get-ScriptArrayVariable -Path $scriptPath -Name 'MfaSatisfiedColumns') -SkipAclHardening
+Export-AssessmentCsv -Data $mfaCoverage.NeedsSetup -Path (Join-Path $examplesDir 'Example-MfaNeedsSetup.csv') `
+    -HeaderWhenEmpty (Get-ScriptArrayVariable -Path $scriptPath -Name 'MfaNeedsSetupColumns') -SkipAclHardening
 
 $ticketPath = Join-Path $examplesDir 'Example-Tickets.csv'
 # Dated by the sample's own assessment time, so the due dates and wording do not change

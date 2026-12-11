@@ -259,19 +259,22 @@ If step 5 shows a policy set at `MachinePolicy` or `UserPolicy` scope (Group Pol
 .\Get-EntraSmsVoiceMigrationImpact.ps1
 ```
 
-That is the whole thing. A browser opens, you sign in as Global Reader (Security Reader works unless a group holds a directory role — see [Prerequisites](#prerequisites)), and you get two spreadsheets in a folder named for the tenant (plus the two [no-passkey exports](#the-no-passkey-exports) when privilege discovery completes):
+That is the whole thing. A browser opens, you sign in as Global Reader (Security Reader works unless a group holds a directory role — see [Prerequisites](#prerequisites)), and you get four spreadsheets in a folder named for the tenant (plus the two [no-passkey exports](#the-no-passkey-exports) when privilege discovery completes):
 
 ```
 reports\Contoso\Contoso_2026-08-18.csv
 reports\Contoso\Contoso_2026-08-18_ActionList.csv
+reports\Contoso\Contoso_2026-08-18_MfaSatisfied.csv
+reports\Contoso\Contoso_2026-08-18_MfaNeedsSetup.csv
 ```
 
 | File | What it is |
 |---|---|
 | `<tenant>_<date>.csv` | The full assessment: one risk-ranked row per exposed user, highest risk first |
 | `..._ActionList.csv` | The work list: affected users only, what they have, what to do, in plain language — no IDs. Attach it to a ticket ([sample](examples/Example-ActionList.csv)) |
+| `..._MfaSatisfied.csv` / `..._MfaNeedsSetup.csv` | Every enabled user, split by whether they hold an MFA method that survives the retirement — see [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice) |
 
-Both open straight into Excel. Values that would otherwise be read as formulas are neutralized on the way out, so a display name beginning `=` cannot execute when somebody opens the file.
+All of them open straight into Excel. Values that would otherwise be read as formulas are neutralized on the way out, so a display name beginning `=` cannot execute when somebody opens the file.
 
 The folder name comes from `-CustomerName` when you pass it, the domain of the account you signed in with if you don't, and the tenant's GUID as a last resort. Running five clients back to back produces five folders you can tell apart at a glance, not five files distinguishable only by a timestamp. A re-run the same day overwrites that day's files; different days sit side by side. The date is the operator's local date, so an evening correction run west of UTC replaces that morning's files rather than landing under tomorrow's date. Pass `-CustomerName "Contoso Manufacturing"` when the sign-in domain does not read as the client's name:
 
@@ -828,7 +831,16 @@ The registration report also returns `isMfaCapable`, `isMfaRegistered`, and a pe
 
 The summary counts both sides over every enabled user: `UsersWithSurvivingMfa + UsersWithoutSurvivingMfa + UsersMissingFromReport = EnabledUsersAssessed`, printed on the console under **MFA beyond SMS and voice** and shown in the HTML report as the "MFA beyond SMS/voice" and "No MFA beyond SMS/voice" cards. `UsersWithoutSurvivingMfa` is wider than `BlockedAtRetirement`: it also holds users with no MFA method at all, and external and pattern-excluded users. For who to act on first, use the action list.
 
-The counts always cover the whole tenant; the CSV carries every user only with `-IncludeUnaffected`. As with passkeys, this is registration, not use.
+The counts always cover the whole tenant; the assessment CSV carries every user only with `-IncludeUnaffected`. As with passkeys, this is registration, not use.
+
+Every run also writes the two sides as their own files, from every enabled user, so the list of who to contact needs no filtering and no extra switch. Both are built by the function that produces the two counts, so each count is its file's row count:
+
+| File | Who is on it | Columns worth knowing |
+|---|---|---|
+| `<stem>_MfaSatisfied.csv` ([sample](examples/Example-MfaSatisfied.csv)) | Users holding at least one counted method | `SurvivingMfaMethods`, `PasskeyMethods` (a user here may still need a passkey), `PhoneMethodsRegistered` (a phone that can be removed once the other method is confirmed) |
+| `<stem>_MfaNeedsSetup.csv` ([sample](examples/Example-MfaNeedsSetup.csv)) | Users holding none | `Gap`: SMS or voice is their only MFA method (with their retirement date), no MFA method registered, or no method that satisfies MFA on its own. `RegisterThis`: a passkey or Microsoft Authenticator; a FIDO2 key or platform passkey set up with the user directly for a privileged account; for an external user, Authenticator or another surviving method in this tenant, or home-tenant MFA trust, because [a passkey cannot be registered for external users in the resource tenant](https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues) |
+
+Users with no row in the registration report are in **neither** file — their methods are unknown, not missing — and the console prints how many to check by hand. `NeedsSetup` names who cannot satisfy MFA, so treat both files as targeting lists: attach them to the ticket or a secure share, not an email. Neither says a user is ready: nothing in a run verifies that a method is used.
 
 ### Who has a passkey
 
