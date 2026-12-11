@@ -698,6 +698,37 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             $bulk.Description | Should -Not -Match 'each holds a method that survives'
             $bulk.Description | Should -Match 'Of these, 1 is an external user'
         }
+
+        It 'names external users in the Moderate ticket with a method they can actually confirm, <When>' -ForEach @(
+            @{ When = 'before 1 July'; At = [datetime]::new(2026, 12, 11, 9, 0, 0, [System.DateTimeKind]::Local); Tense = 'cannot be registered for external users in this tenant\s+yet' }
+            @{ When = 'after 1 July'; At = [datetime]::new(2027, 8, 2, 9, 0, 0, [System.DateTimeKind]::Local); Tense = 'could not be registered for external users in this tenant\s+when assessed' }
+        ) {
+            # Step 4 says remove the phone once a phishing-resistant method is confirmed. For
+            # an external user that is a passkey, which cannot be registered for them here.
+            $internal = New-HighRow -Name 'Stale' -Blocked $false
+            $internal.Risk = 'Moderate'
+            $external = New-ExternalRow -Name 'Outside'
+            $external.Risk = 'Moderate'
+            $external.BlockedAtRetirement = $false
+            $path = Join-Path $script:TicketDir "moderate-external-$($At.Year)_Tickets.csv"
+            $null = New-TicketExport -Rows @($internal, $external) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $At
+            $t = @(Import-Csv -LiteralPath $path | Where-Object Risk -eq 'Moderate')[0]
+            $t.Description | Should -Match "5\. Of these, 1 is an external user\. A passkey $Tense"
+            $t.Description | Should -Match 'passkeys-fido2#known-issues'
+            ($t.Description -replace '\s+', ' ') | Should -Match 'confirm Microsoft Authenticator or another surviving method here, or trust MFA from their home tenant'
+            $t.Description | Should -Match 'outside@fabrikam-example\.com'
+            $t.Description | Should -Not -Match 'stale@fabrikam-example\.com\s*$'
+        }
+
+        It 'adds no external step to a Moderate ticket with no external users' {
+            $internal = New-HighRow -Name 'Stale' -Blocked $false
+            $internal.Risk = 'Moderate'
+            $path = Join-Path $script:TicketDir 'moderate-internal_Tickets.csv'
+            $null = New-TicketExport -Rows @($internal) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            $t = @(Import-Csv -LiteralPath $path | Where-Object Risk -eq 'Moderate')[0]
+            $t.Description | Should -Not -Match '5\. Of these'
+            $t.Description | Should -Not -Match 'external'
+        }
     }
 }
 

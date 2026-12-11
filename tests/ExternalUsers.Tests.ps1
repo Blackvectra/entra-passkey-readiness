@@ -180,6 +180,41 @@ Describe 'Sentences about the external group' {
         $script:AssessmentText | Should -Match "elseif \(\`$isExternal -and \`$rowRisk -eq 'High'\) \{ \(Get-RetirementWording -Now \`$assessmentStartUtc\)\.ExternalOtherNextStep \}"
     }
 
+    It 'gives Moderate external advice a method they can confirm, whatever the legacy state, <State> <When>' -ForEach @(
+        foreach ($state in 'disabled', '', '(unreadable)', 'enabled') {
+            @{ State = $(if ($state) { $state } else { '(not read)' }); Value = $state; When = 'before 1 July'; At = [datetime]::new(2026, 12, 11, 9, 0, 0, [System.DateTimeKind]::Local); Tense = 'cannot be registered for external users in this tenant yet' }
+            @{ State = $(if ($state) { $state } else { '(not read)' }); Value = $state; When = 'after 1 July'; At = [datetime]::new(2027, 8, 1, 9, 0, 0, [System.DateTimeKind]::Local); Tense = 'could not be registered for external users in this tenant when assessed' }
+        }
+    ) {
+        # The Moderate advice is "confirm a phishing-resistant method, then remove the
+        # phone". For an external user that is a passkey they cannot register here.
+        $script:PerUserMfaUnreadable = '(unreadable)'
+        $script:PerUserMfaNotChecked = '(not checked)'
+        $step = Get-RemediationStep -Risk 'Moderate' -HasPhoneMethodRegistered $true -UserType 'Guest' `
+            -PhoneMethodsRegistered 'mobilePhone' -PerUserMfaState $Value -ExternalUser -Now $At
+        $step | Should -Not -Match 'phishing-resistant'
+        $step | Should -Match 'confirm Microsoft Authenticator or another surviving method in this tenant, or MFA trusted from their home tenant'
+        $step | Should -Match "a passkey $Tense"
+        $step | Should -Match 'passkeys-fido2#known-issues'
+        $step | Should -Match 'then remove mobilePhone\.'
+    }
+
+    It 'keeps the phishing-resistant advice for internal Moderate users' {
+        $script:PerUserMfaUnreadable = '(unreadable)'
+        $script:PerUserMfaNotChecked = '(not checked)'
+        foreach ($state in 'disabled', '', '(unreadable)') {
+            $step = Get-RemediationStep -Risk 'Moderate' -HasPhoneMethodRegistered $true -UserType 'Member' `
+                -PhoneMethodsRegistered 'mobilePhone' -PerUserMfaState $state -Now $script:Before
+            $step | Should -Match 'confirm a phishing-resistant method, then remove mobilePhone\.'
+            $step | Should -Not -Match 'external'
+        }
+    }
+
+    It 'passes the external flag from the row, and from older rows on the fallback paths' {
+        $script:AssessmentText | Should -Match '-PerUserMfaState \$perUserMfaState -ExternalUser:\$isExternal -Now \$assessmentStartUtc'
+        ([regex]::Matches($script:AssessmentText, "-ExternalUser:\(Test-RowFlag \(Get-PropertyValue \`$[Rr]ow 'ExternalUser'\)\)")).Count | Should -Be 2
+    }
+
     It 'cites no planned quarter in the external ticket body' {
         $script:AssessmentText | Should -Not -Match 'plans passkey support for external users for Q'
         $script:AssessmentText | Should -Match 'known-issues page no longer lists external users'

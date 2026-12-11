@@ -1939,6 +1939,14 @@ function Get-RemediationStep {
         # See Get-RiskAssessment. Empty means the legacy state was not read.
         [string]$PerUserMfaState = '',
 
+        # Not part of the band, so not the contradiction the note above guards against.
+        # It changes which method the Moderate advice tells somebody to confirm: a passkey
+        # cannot be registered for an external user in this tenant, so "confirm a
+        # phishing-resistant method" sends the technician looking for something that
+        # cannot be there. Critical and High external rows take their advice from
+        # Get-RetirementWording instead and never reach this function in a live run.
+        [switch]$ExternalUser,
+
         # The clock this advice is written against, so a report is internally consistent:
         # the countdown tiles key off the assessment time, and the steps beneath them have
         # to key off the same instant or one document can say both "15 days until
@@ -1974,17 +1982,22 @@ function Get-RemediationStep {
             return $legacyPrefix + $(if ($Now -lt [datetime]'2026-09-01') { 'Include in the passkey registration campaign. The user is in scope with no passwordless method, so they will be auto-enabled and nudged on 2026-09-01 whether or not you act first.' } else { 'Include in the passkey registration campaign. The user is in scope with no passwordless method, so they were auto-enabled on 2026-09-01 and are already being nudged to register at sign-in.' })
         }
         'Moderate' {
+            $confirmMethod = if (-not $ExternalUser) { 'a phishing-resistant method' }
+            else {
+                $passkeyState = if ($Now -lt [datetime]'2027-07-01') { 'cannot be registered for external users in this tenant yet' } else { 'could not be registered for external users in this tenant when assessed' }
+                "Microsoft Authenticator or another surviving method in this tenant, or MFA trusted from their home tenant in cross-tenant access settings if their organization uses Microsoft Entra (this is an external user: a passkey $passkeyState, https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues)"
+            }
             # Two different instructions, because the run may already have answered the
             # question this band exists to raise. Sending somebody to a portal to confirm
             # something the tool confirmed is how a checked tenant still costs an afternoon.
             if ($PerUserMfaState -eq 'disabled') {
-                return "No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm a phishing-resistant method is registered, then remove $methods."
+                return "No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm $confirmMethod, then remove $methods."
             }
             # Three different reasons the state is unknown, and they need different
             # instructions. Telling somebody to drop a switch they did not set sends them
             # to re-run a command that will fail exactly the same way, and buries the real
             # cause -- Graph refused the read for this specific user.
-            $checkStep = "Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, remove $methods once a phishing-resistant method is confirmed."
+            $checkStep = "Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, confirm $confirmMethod, then remove $methods."
             if ($PerUserMfaState -eq $script:PerUserMfaUnreadable) {
                 return "$checkStep This run tried to read that state and Graph would not answer for this user, so it has to be confirmed by hand rather than re-run."
             }
@@ -2475,6 +2488,7 @@ function New-HtmlReport {
                     -HasPhoneMethodRegistered ([bool]$row.PhoneMethodsRegistered) `
                     -UserType ([string]$row.UserType) `
                     -PhoneMethodsRegistered ([string]$row.PhoneMethodsRegistered) `
+                    -ExternalUser:(Test-RowFlag (Get-PropertyValue $row 'ExternalUser')) `
                     -Now $now
             }
 
@@ -3386,7 +3400,8 @@ function Get-TicketNextStep {
     return Get-RemediationStep -Risk ([string]$Row.Risk) `
         -HasPhoneMethodRegistered ([bool]$Row.PhoneMethodsRegistered) `
         -UserType ([string]$Row.UserType) `
-        -PhoneMethodsRegistered ([string]$Row.PhoneMethodsRegistered)
+        -PhoneMethodsRegistered ([string]$Row.PhoneMethodsRegistered) `
+        -ExternalUser:(Test-RowFlag (Get-PropertyValue $Row 'ExternalUser'))
 }
 
 function Get-TicketHistory {
@@ -3844,6 +3859,24 @@ $sample
     # the tenant configuration, not about any individual in the list.
     if ($moderateRows.Count -gt 0) {
         $sample = ($moderateRows | Select-Object -First 10 | ForEach-Object { "  - $($_.DisplayName) <$($_.UserPrincipalName)> [$($_.PhoneMethodsRegistered)]" }) -join "`n"
+        # Step 4 tells somebody to confirm a phishing-resistant method before removing a
+        # phone. For an external user that means a passkey, which cannot be registered for
+        # them in this tenant, so they are named with the method that can be confirmed.
+        $moderateExternal = @($moderateRows | Where-Object { Test-RowFlag (Get-PropertyValue $_ 'ExternalUser') })
+        $externalAction = if ($moderateExternal.Count -gt 0) {
+            $externalUpns = ($moderateExternal | ForEach-Object { $_.UserPrincipalName }) -join ', '
+            $noun = if ($moderateExternal.Count -eq 1) { '1 is an external user' } else { "$($moderateExternal.Count) are external users" }
+            $passkeyState = if ($Now -lt [datetime]'2027-07-01') { 'cannot be registered for external users in this tenant
+   yet' } else { 'could not be registered for external users in this tenant
+   when assessed' }
+            @"
+
+5. Of these, $noun. A passkey $passkeyState (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues),
+   so for them confirm Microsoft Authenticator or another surviving method here, or trust
+   MFA from their home tenant in cross-tenant access settings, before removing a phone:
+   $externalUpns
+"@
+        } else { '' }
         $body = @"
 VALIDATE LEGACY PER-USER MFA EXPOSURE
 
@@ -3868,7 +3901,7 @@ Actions
 3. Fold any confirmed exposure into the main migration campaign.
 4. For users who are simply carrying a stale phone registration, remove it once a
    phishing-resistant method is confirmed. This reduces account-recovery attack surface
-   independently of the retirement.
+   independently of the retirement.$externalAction
 
 First 10 users:
 $sample
@@ -4795,7 +4828,7 @@ $rows = foreach ($user in $enabledUsers) {
     else {
         Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhoneMethod `
             -UserType $userType -PhoneMethodsRegistered $phoneMethodList `
-            -PerUserMfaState $perUserMfaState -Now $assessmentStartUtc
+            -PerUserMfaState $perUserMfaState -ExternalUser:$isExternal -Now $assessmentStartUtc
     }
 
     # A user with no row in the registration report is not the same as a user with nothing

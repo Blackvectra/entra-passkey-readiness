@@ -246,7 +246,7 @@ $rows = foreach ($person in $directory) {
         NextStep               = if ($externalPhoneOnly) { (Get-RetirementWording -Now ([datetime]'2026-08-17T09:14:22Z')).ExternalNextStep }
                                  else {
                                      Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhone `
-                                         -UserType $person.Type -PhoneMethodsRegistered $phoneList -PerUserMfaState $person.LegacyMfa -Now ([datetime]'2026-08-17T09:14:22Z')
+                                         -UserType $person.Type -PhoneMethodsRegistered $phoneList -PerUserMfaState $person.LegacyMfa -ExternalUser:$isExternal -Now ([datetime]'2026-08-17T09:14:22Z')
                                  }
         BlockedAtRetirement    = $onlyPhone
         RetirementDate         = Get-UserRetirementDate -IsExternal $isExternal `

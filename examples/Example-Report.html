@@ -370,7 +370,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <td class="mono">alternateMobilePhone</td>
 <td class="no">No</td>
 <td class="reason">Phone method is registered outside resolved modern policy scope; validate legacy per-user MFA exposure.
-<div class="next"><span class="next-l">Next step</span>Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, remove alternateMobilePhone once a phishing-resistant method is confirmed. This run tried to read that state and Graph would not answer for this user, so it has to be confirmed by hand rather than re-run.</div></td>
+<div class="next"><span class="next-l">Next step</span>Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, confirm a phishing-resistant method, then remove alternateMobilePhone. This run tried to read that state and Graph would not answer for this user, so it has to be confirmed by hand rather than re-run.</div></td>
 </tr>
 <tr>
 <td class="name">Sofia Marchetti<div class="upn">sofia.marchetti@fabrikam-example.com</div></td>
@@ -379,7 +379,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <td class="mono">mobilePhone</td>
 <td class="no">No</td>
 <td class="reason">Phone method is registered outside every resolved scope, and legacy per-user MFA is disabled for this user; treat as a stale registration.
-<div class="next"><span class="next-l">Next step</span>No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm a phishing-resistant method is registered, then remove mobilePhone.</div></td>
+<div class="next"><span class="next-l">Next step</span>No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm a phishing-resistant method, then remove mobilePhone.</div></td>
 </tr>
 </tbody>
 </table>
