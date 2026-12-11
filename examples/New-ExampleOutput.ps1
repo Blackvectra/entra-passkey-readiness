@@ -53,6 +53,7 @@ $examplesDir = (Resolve-Path -LiteralPath $OutputDirectory).Path
         'ConvertTo-SafeHtml'
         'Get-MfaEnforcementStatement'
         'Get-RetirementWording'
+        'Get-UserRetirementDate'
         'Get-ExecutiveSummary'
         'New-HtmlReport'
         'Test-RowFlag'
@@ -125,7 +126,10 @@ $directory = @(
     @{ Name = 'Dale Hendricks'; Upn = 'dale.hendricks@fabrikam-example.com'
         Type = 'Member'; IsAdmin = $true; Sms = $true; Voice = $true
         Methods = @('mobilePhone', 'email'); Passwordless = $false; LegacyMfa = 'disabled'; SignInAge = 4
-        PreferredRaw = 'sms' }
+        PreferredRaw = 'sms'
+        # An active Global Administrator, so Microsoft's date for him is 2027-07-01: the
+        # sample shows the later date on a stopped privileged row.
+        Privilege = 'Active role'; GlobalAdmin = $true }
 
     @{ Name = 'Priya Raghunathan'; Upn = 'priya.raghunathan@fabrikam-example.com'
         Type = 'Member'; IsAdmin = $true; Sms = $true; Voice = $false
@@ -150,7 +154,10 @@ $directory = @(
     @{ Name = 'Ingrid Solberg'; Upn = 'ingrid.solberg_northwind-example.com#EXT#@fabrikam-example.onmicrosoft.com'
         Type = 'Guest'; IsAdmin = $false; Sms = $true; Voice = $false
         Methods = @('mobilePhone'); Passwordless = $false; LegacyMfa = 'disabled'; SignInAge = 4
-        PreferredRaw = 'sms' }
+        PreferredRaw = 'sms'
+        # A B2B guest signing in with her own organization's account: external, so on
+        # 2027-07-01 like an active Global Administrator. An internal guest would not be.
+        External = $true }
 
     # In scope, no phone method, and a surviving method that is not passwordless. High, and
     # not stopped at sign-in: the pair of facts the BlockedAtRetirement column exists to keep apart.
@@ -229,6 +236,8 @@ $rows = foreach ($person in $directory) {
             -UserType $person.Type -PhoneMethodsRegistered $phoneList -PerUserMfaState $person.LegacyMfa -Now ([datetime]'2026-08-17T09:14:22Z')
         BlockedAtRetirement    = Test-OnlyPhoneBasedMfa -MethodsRegistered ([string[]]$person.Methods) `
             -PhoneMethods $phoneMethods -SurvivingMfaMethods $survivingMfaMethods
+        RetirementDate         = Get-UserRetirementDate -IsExternal ($person.ContainsKey('External') -and $person['External']) `
+            -IsActiveGlobalAdmin ($person.ContainsKey('GlobalAdmin') -and $person['GlobalAdmin']) -GlobalAdminComplete $true
         DisplayName            = $person.Name
         UserPrincipalName      = $person.Upn
         UserType               = $person.Type
@@ -313,6 +322,10 @@ $summary = [PSCustomObject][ordered]@{
     CampaignCandidates         = 0
     BlockedAtRetirement        = @($candidates | Where-Object BlockedAtRetirement).Count
     BlockedAdminsAtRetirement  = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.IsAdmin }).Count
+    BlockedFromFeb1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.RetirementDate -eq '2027-02-01' }).Count
+    BlockedFromJul1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.RetirementDate -eq '2027-07-01' }).Count
+    GlobalAdminDateComplete    = $true
+    GlobalAdminDateGaps        = ''
     UsersDefaultingToPhonePrompt = @($rows | Where-Object {
             $_.Risk -ne 'Excluded' -and -not $_.BlockedAtRetirement -and
             $_.PreferredMethod -in @('Phone', 'Alt phone', 'Office phone')
@@ -405,6 +418,7 @@ $null = New-HtmlReport -Summary $summary -Rows $rows -Path $reportPath -Customer
 $estateRows = @(
     [PSCustomObject]@{ Customer = 'Contoso Manufacturing'; Status = 'Success'; AssessmentConfidence = 'Complete'
         PolicyMigrationState = 'migrationComplete'; BlockedAtRetirement = 14; BlockedAdminsAtRetirement = 2
+        BlockedFromFeb1 = 12; BlockedFromJul1 = 2
         Critical = 3; High = 41; MigrationCandidates = 96; EnabledUsersAssessed = 420; Error = ''
         AssessmentTimeUtc = '2026-08-18T08:12:00.0000000Z' }
     [PSCustomObject]@{ Customer = 'Fabrikam Legal'; Status = 'Success'; AssessmentConfidence = 'LowerBound'

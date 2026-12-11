@@ -69,10 +69,18 @@ Describe 'Example-MigrationImpact.csv' {
         # does not -- what a safe user's sign-in prompt still defaults to. PasskeyMethods
         # is the other: who holds a passkey is the rollout's own question, and neither the
         # risk bands nor IsPasswordlessCapable answers it without over-counting.
+        # RetirementDate is the third: Microsoft gives active Global Administrators and
+        # external users a later date, and a sort by it is the work order.
         $columns = $script:Assessment[0].PSObject.Properties.Name
-        $columns.Count | Should -BeLessOrEqual 19
+        $columns.Count | Should -BeLessOrEqual 20
         $columns | Should -Not -Contain 'IsMfaCapable'
         $columns | Should -Not -Contain 'RegistrationReportLastUpdatedUtc'
+    }
+
+    It 'shows the later retirement date on an active Global Administrator and an external guest, and nobody else' {
+        $later = @($script:Assessment | Where-Object RetirementDate -eq '2027-07-01' | ForEach-Object DisplayName | Sort-Object)
+        $later | Should -Be @('Dale Hendricks', 'Ingrid Solberg')
+        @($script:Assessment | Where-Object { $_.RetirementDate -notin '2027-02-01', '2027-07-01' }) | Should -BeNullOrEmpty
     }
 
     It 'has exactly the schema the script writes, in the same order' {

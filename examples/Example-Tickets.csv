@@ -9,9 +9,10 @@ Passwordless capable: No
 
 Why this ticket exists
 This account holds a privileged role, is targeted by the Entra SMS/voice authentication
-methods policy, and has no phishing-resistant method registered. When Microsoft-provided
-SMS and voice delivery is retired on 2027-02-01 this account cannot satisfy MFA and will
-be blocked at sign-in with no opt-out.
+methods policy, and has no phishing-resistant method registered. Microsoft-provided
+SMS and voice delivery is retired on 2027-02-01, with no opt-out. As an active Global
+Administrator or external user this account has until 2027-07-01; from then, if a phone is
+still its only MFA method, it is stopped at sign-in.
 
 Next step
 Contact the user and schedule a session; do not leave a privileged account to a self-service nudge. Register a FIDO2 security key or platform passkey, confirm with a real test sign-in, then remove mobilePhone. Check that the account recovery path does not also depend on a phone number, and if this is an emergency-access account, confirm at least one break-glass account uses a method outside the retirement scope.

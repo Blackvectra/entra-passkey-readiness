@@ -77,6 +77,7 @@ BeforeAll {
             UsersWithoutPasskey              = 150
             BlockedAtRetirement              = 27
             BlockedAdminsAtRetirement        = 2
+            BlockedFromJul1                  = 3
             PasskeyPolicyState               = 'enabled'
             AuthenticatorPolicyState         = 'enabled'
             UsersInPasskeyScope              = 198
@@ -409,6 +410,15 @@ Describe 'Get-NarrativeDataCheck' {
 
     It 'fails when the risk bands hold more people than the candidates' {
         (Get-CheckFor @{ Critical = 100 } 'RiskBands').Result | Should -Be 'failed'
+    }
+
+    It 'fails when more people are on the later date than are blocked at all' {
+        (Get-CheckFor @{ BlockedFromJul1 = 28 } 'BlockedLater').Result | Should -Be 'failed'
+    }
+
+    It 'carries the later-date count, and reports it as not checked when the assessment could not tell' {
+        $script:AllowedFields | Should -Contain 'BlockedFromJul1'
+        (Get-CheckFor @{ BlockedFromJul1 = $null } 'BlockedLater').Result | Should -Be 'not checked'
     }
 
     It 'fails when more people are blocked than are candidates' {

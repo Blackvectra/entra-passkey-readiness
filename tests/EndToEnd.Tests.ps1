@@ -96,7 +96,8 @@ function Invoke-MgGraphRequest {
             [PSCustomObject]@{ id='u-member'; signInActivity=(& $act $recent); displayName='Marcus Whitfield'; userPrincipalName='marcus@fabrikam-example.com'; userType='Member'; accountEnabled=$true; assignedLicenses=@([PSCustomObject]@{ skuId='00000000-0000-4000-8000-0000000000e5'; disabledPlans=@() }) }
             [PSCustomObject]@{ id='u-safe'; signInActivity=(& $act $recent);   displayName='Nadia Ferreira'; userPrincipalName='nadia@fabrikam-example.com';  userType='Member'; accountEnabled=$true }
             [PSCustomObject]@{ id='u-noreport'; signInActivity=(& $act $recent); displayName='Ghost Account'; userPrincipalName='ghost@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
-            [PSCustomObject]@{ id='u-legacy'; displayName='Rosalind Achebe'; userPrincipalName='rosalind@fabrikam-example.com'; userType='Member'; accountEnabled=$true; signInActivity=(& $act $null) }
+            [PSCustomObject]@{ id='u-legacy'; displayName='Rosalind Achebe'; userPrincipalName='rosalind@fabrikam-example.com'; userType='Member'; accountEnabled=$true; signInActivity=(& $act $null)
+                               identities=@([PSCustomObject]@{ signInType='userPrincipalName'; issuer='fabrikam-example.com'; issuerAssignedId='rosalind@fabrikam-example.com' }) }
             [PSCustomObject]@{ id='u-clear'; signInActivity=(& $act $recent);  displayName='Out Of Scope'; userPrincipalName='clear@fabrikam-example.com';  userType='Member'; accountEnabled=$true }
             [PSCustomObject]@{ id='u-svc';    displayName='Service Account - Scanner'; userPrincipalName='svc-scanner@fabrikam-example.com'; userType='Member'; accountEnabled=$true; signInActivity=(& $act $stale) }
             [PSCustomObject]@{ id='u-fine'; signInActivity=(& $act $recent);   displayName='Perfectly Fine'; userPrincipalName='fine@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
@@ -106,7 +107,10 @@ function Invoke-MgGraphRequest {
             [PSCustomObject]@{ id='u-nophone'; signInActivity=(& $act $recent); displayName='Tobias Lindqvist'; userPrincipalName='tobias@fabrikam-example.com'; userType='Member'; accountEnabled=$true; assignedLicenses=@() }
             # Holds no role and is in no role group today, but is PIM for Groups eligible to
             # join g-helpdesk, which holds one. One activation from privileged.
-            [PSCustomObject]@{ id='u-pimgroup'; signInActivity=(& $act $recent); displayName='Ingrid Solberg'; userPrincipalName='ingrid@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
+            # Also a B2B member: userType Member, but she signs in with her own organization's
+            # account, so she is external and on 2027-07-01.
+            [PSCustomObject]@{ id='u-pimgroup'; signInActivity=(& $act $recent); displayName='Ingrid Solberg'; userPrincipalName='ingrid@fabrikam-example.com'; userType='Member'; accountEnabled=$true
+                               externalUserState='Accepted'; identities=@([PSCustomObject]@{ signInType='federated'; issuer='ExternalAzureAD'; issuerAssignedId=$null }) }
             # A standing owner of g-helpdesk, which holds a directory role. Holds no role and
             # is in no role group, and is held back anyway: a conservative campaign exclusion.
             [PSCustomObject]@{ id='u-owner'; signInActivity=(& $act $recent); displayName='Sofia Marchetti'; userPrincipalName='sofia@fabrikam-example.com'; userType='Member'; accountEnabled=$true }
@@ -130,7 +134,7 @@ function Invoke-MgGraphRequest {
     #       u-legacy PIM-eligible, holds officePhone and no passkey
     #     Deliberately not Global Administrator throughout: the roleDefinitionIds below are
     #     arbitrary, because the tool must treat ANY directory role as privileged.
-    if ($Uri -match '/roleManagement/directory/roleAssignments') {
+    if ($Uri -match '/roleManagement/directory/roleAssignments\?') {
         return [PSCustomObject]@{ value = @(
             [PSCustomObject]@{ principalId='u-admin'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10' }
             [PSCustomObject]@{ principalId='g-helpdesk'; roleDefinitionId='729827e3-9c14-49f7-bb1b-9608f156bbb8' }
@@ -138,6 +142,21 @@ function Invoke-MgGraphRequest {
             # A service principal holding a role. Not a user, not a row in any export, and
             # a 404 on the group expansion below rather than a discovery gap.
             [PSCustomObject]@{ principalId='sp-automation'; roleDefinitionId='729827e3-9c14-49f7-bb1b-9608f156bbb8' }
+        )}
+    }
+    # Active Global Administrator, the read that decides who gets 2027-07-01. u-admin holds
+    # it standing (also in roleAssignments above); g-helpdesk holds it through a PIM
+    # activation running now, so u-svc, its member, is an active Global Administrator that
+    # roleAssignments alone does not show. An activation that ended yesterday is ignored.
+    if ($Uri -match '/roleManagement/directory/roleAssignmentScheduleInstances') {
+        if ($Uri -notmatch "roleDefinitionId eq '62e90394-69f5-4237-9190-012177145e10'") { throw "Stub Graph expected a Global Administrator filter: $Uri" }
+        $nowUtc = (Get-Date).ToUniversalTime()
+        return [PSCustomObject]@{ value = @(
+            [PSCustomObject]@{ principalId='u-admin'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10'; assignmentType='Assigned' }
+            [PSCustomObject]@{ principalId='g-helpdesk'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10'; assignmentType='Activated'
+                               startDateTime=$nowUtc.AddHours(-1).ToString('o'); endDateTime=$nowUtc.AddHours(7).ToString('o') }
+            [PSCustomObject]@{ principalId='u-legacy'; roleDefinitionId='62e90394-69f5-4237-9190-012177145e10'; assignmentType='Activated'
+                               startDateTime=$nowUtc.AddDays(-1).AddHours(-8).ToString('o'); endDateTime=$nowUtc.AddDays(-1).ToString('o') }
         )}
     }
     if ($Uri -match '/roleManagement/directory/roleEligibilityScheduleInstances') {
@@ -385,10 +404,10 @@ Describe 'A default run against a stubbed tenant' {
         (Join-Path $script:OutDir 'assessment.html') | Should -Not -Exist
     }
 
-    It 'writes the trimmed nineteen-column schema' {
+    It 'writes the trimmed twenty-column schema' {
         $columns = @(Import-Csv -LiteralPath $script:CsvPath)[0].PSObject.Properties.Name
         $columns | Should -Be @(
-            'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'DisplayName', 'UserPrincipalName',
+            'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'DisplayName', 'UserPrincipalName',
             'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
             'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
             'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
@@ -846,6 +865,26 @@ Describe 'A default run against a stubbed tenant' {
         ($rows | Where-Object UserPrincipalName -eq 'marcus@fabrikam-example.com').BlockedAtRetirement | Should -Be 'False'
     }
 
+    It 'gives each user the date Microsoft gives them, and splits the blocked count by it' {
+        # Dale is a standing Global Administrator and svc-scanner one through g-helpdesk's
+        # PIM activation: both 2027-07-01. Rosalind's Global Administrator activation ended
+        # yesterday, so she is on 2027-02-01. Ingrid is a B2B member: external, 2027-07-01.
+        $rows = @(Import-Csv -LiteralPath $script:CsvPath)
+        $dateOf = { param($upn) ($rows | Where-Object UserPrincipalName -eq $upn).RetirementDate }
+        & $dateOf 'dale@fabrikam-example.com' | Should -BeExactly '2027-07-01'
+        & $dateOf 'svc-scanner@fabrikam-example.com' | Should -BeExactly '2027-07-01'
+        & $dateOf 'ingrid@fabrikam-example.com' | Should -BeExactly '2027-07-01'
+        & $dateOf 'rosalind@fabrikam-example.com' | Should -BeExactly '2027-02-01'
+        & $dateOf 'marcus@fabrikam-example.com' | Should -BeExactly '2027-02-01'
+
+        $script:Summary.GlobalAdminDateComplete | Should -BeTrue
+        $script:Summary.BlockedFromFeb1 | Should -Be 1
+        $script:Summary.BlockedFromJul1 | Should -Be 2
+        ($script:Summary.BlockedFromFeb1 + $script:Summary.BlockedFromJul1) | Should -Be $script:Summary.BlockedAtRetirement
+        $script:StdOut | Should -Match '2 user\(s\) are active Global Administrators or external users'
+        $script:StdOut | Should -Match '2027-07-01  Later date for active Global Administrators and external users'
+    }
+
     It 'reports whether the users being told to move can actually move' {
         # The fixture is deliberately the shape that looks migration-ready and is not:
         # passkeys are enabled, but scoped to a pilot group containing only the user who
@@ -1068,7 +1107,7 @@ Describe 'A run whose privilege discovery fails' {
         throw $exception
     }
 '@
-        $marker = "    if (`$Uri -match '/roleManagement/directory/roleAssignments') {"
+        $marker = "    if (`$Uri -match '/roleManagement/directory/roleAssignments\?') {"
         $stub.IndexOf($marker) | Should -BeGreaterThan 0
         $stub = $stub.Replace($marker, $denyInjection + $marker)
         $stub | Set-Content -LiteralPath (Join-Path $denyModuleDir 'Microsoft.Graph.Authentication.psm1')
@@ -1140,6 +1179,20 @@ Describe 'A run whose privilege discovery fails' {
         $script:DenySummary.PrivilegedUsersFound | Should -BeNullOrEmpty
         # A zero here would read as a measured result rather than a missing one.
         $script:DenySummary.CampaignCandidates | Should -Not -Be 0
+    }
+
+    It 'puts every internal user on the earlier date and reports the split as unknown' {
+        # Dale is a standing Global Administrator, but this run could not establish it: he
+        # is shown on 2027-02-01, the date that is safe to work to. Ingrid is external,
+        # which does not depend on any role read, so she keeps 2027-07-01.
+        $rows = @(Import-Csv -LiteralPath $script:DenyCsv)
+        ($rows | Where-Object UserPrincipalName -eq 'dale@fabrikam-example.com').RetirementDate | Should -BeExactly '2027-02-01'
+        ($rows | Where-Object UserPrincipalName -eq 'ingrid@fabrikam-example.com').RetirementDate | Should -BeExactly '2027-07-01'
+        $script:DenySummary.GlobalAdminDateComplete | Should -BeFalse
+        $script:DenySummary.BlockedFromFeb1 | Should -BeNullOrEmpty
+        $script:DenySummary.BlockedFromJul1 | Should -BeNullOrEmpty
+        $script:DenySummary.BlockedFromJul1 | Should -Not -Be 0
+        $script:DenyStdOut | Should -Match 'could not be determined; every internal user is shown on 2027-02-01'
     }
 
     It 'marks every row not determined rather than blank' {

@@ -297,6 +297,19 @@ $script:GraphBeta = 'https://graph.microsoft.com/beta'
 # The two non-verdicts the PerUserMfaState column can carry. Both are deliberately not
 # blank: an empty cell in a spreadsheet reads as "no", and "no" is exactly the answer this
 # column must never give when it does not know.
+# The Global Administrator role. For built-in roles the definition id IS the template id,
+# the same in every tenant, so it can be matched without reading role definitions:
+# https://learn.microsoft.com/entra/identity/role-based-access-control/permissions-reference#all-roles
+$script:GlobalAdminRoleId = '62e90394-69f5-4237-9190-012177145e10'
+
+# The two retirement dates, as the per-user RetirementDate column spells them. Microsoft
+# gives active Global Administrators and external users until 2027-07-01; everyone else,
+# internal guests and PIM-eligible-but-not-activated Global Administrators included, meets
+# the blocking prompt on 2027-02-01. The SMS and voice retirement FAQ:
+# https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq
+$script:RetirementDateStandard = '2027-02-01'
+$script:RetirementDateLater = '2027-07-01'
+
 $script:PerUserMfaNotChecked = '(not checked)'
 $script:PerUserMfaUnreadable = '(unreadable)'
 
@@ -1366,6 +1379,16 @@ function Get-PrivilegedUserSet {
     $roleHoldingGroups = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $groupQueue = [System.Collections.Generic.Queue[string]]::new()
 
+    # Enabled users holding Global Administrator ACTIVE at $Now, standing or activated
+    # through PIM. Kept apart from $privileged because it answers a different question --
+    # not "hold this user out of a campaign" but "which retirement date applies": Microsoft
+    # moves an active Global Administrator to 2027-07-01 and leaves one who is merely
+    # PIM-eligible on 2027-02-01. A failure to answer it has its own gap list: it does not
+    # withhold the targeting exports (an activatable Global Administrator is already held
+    # back by the eligibility read), it only stops the tool from claiming the later date.
+    $globalAdmins = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $globalAdminGaps = [System.Collections.Generic.List[string]]::new()
+
     # Records how each user was found, so the assessment row can say why a name was held
     # back rather than leaving the operator to guess. A user found twice keeps both labels
     # and is still one user in the set -- the HashSet is what makes the count idempotent.
@@ -1389,7 +1412,7 @@ function Get-PrivilegedUserSet {
     # 403, 500, a throttle that outlived its retries -- is a gap, because the members of
     # that group are exactly the people who would otherwise be targeted.
     $expandGroup = {
-        param([string]$PrincipalId, [string]$Source)
+        param([string]$PrincipalId, [string]$Source, [bool]$GlobalAdmin = $false)
 
         try {
             $members = Get-GraphCollection -Uri "$script:GraphBase/groups/$([uri]::EscapeDataString($PrincipalId))/transitiveMembers/microsoft.graph.user?`$select=id&`$top=999"
@@ -1412,7 +1435,10 @@ function Get-PrivilegedUserSet {
 
         foreach ($member in $members) {
             $memberId = [string](Get-PropertyValue $member 'id')
-            if ($EnabledUserIndex.ContainsKey($memberId)) { & $noteSource $memberId $Source }
+            if ($EnabledUserIndex.ContainsKey($memberId)) {
+                & $noteSource $memberId $Source
+                if ($GlobalAdmin) { [void]$globalAdmins.Add($memberId) }
+            }
         }
     }
 
@@ -1428,12 +1454,58 @@ function Get-PrivilegedUserSet {
                 $gaps.Add('A directory role assignment was returned with no principalId and could not be attributed')
                 continue
             }
-            if ($EnabledUserIndex.ContainsKey($principalId)) { & $noteSource $principalId 'Active role' }
-            else { & $expandGroup $principalId 'Active role via group' }
+            # GUIDs compared case-insensitively: Graph returns them lower-case, but nothing
+            # promises it, and a miss here moves a Global Administrator's date earlier.
+            $isGlobalAdmin = [string](Get-PropertyValue $assignment 'roleDefinitionId') -eq $script:GlobalAdminRoleId
+            if ($EnabledUserIndex.ContainsKey($principalId)) {
+                & $noteSource $principalId 'Active role'
+                if ($isGlobalAdmin) { [void]$globalAdmins.Add($principalId) }
+            }
+            else { & $expandGroup $principalId 'Active role via group' $isGlobalAdmin }
         }
     }
     catch {
         $gaps.Add("Active directory role assignments could not be read: $(Get-PrivilegeReadHint -ErrorRecord $_)")
+    }
+
+    # --- Active Global Administrator, including a PIM activation. roleAssignmentScheduleInstances
+    #     lists what is active now, "made through assignments and activation requests, and
+    #     directly through the role assignments API"
+    #     (https://learn.microsoft.com/graph/api/rbacapplication-list-roleassignmentscheduleinstances),
+    #     under the RoleManagement.Read.Directory already requested. Read for Global
+    #     Administrator only, because the date is the only thing it decides, and a user it
+    #     finds is a privileged one too ('Active role'), so the targeting exports agree with
+    #     the date. Groups are expanded like any role-holding group.
+    #
+    #     A tenant without a PIM license cannot have an activation, so the license refusal
+    #     is an answer here as it is for eligibility. Any other failure goes to the Global
+    #     Administrator gaps: standing assignments above still count, activations are unknown.
+    try {
+        $activeGa = Get-GraphCollection -Uri "$script:GraphBase/roleManagement/directory/roleAssignmentScheduleInstances?`$filter=roleDefinitionId eq '$script:GlobalAdminRoleId'&`$select=principalId,roleDefinitionId,assignmentType,startDateTime,endDateTime"
+        foreach ($instance in $activeGa) {
+            $principalId = [string](Get-PropertyValue $instance 'principalId')
+            if ([string]::IsNullOrWhiteSpace($principalId)) {
+                $globalAdminGaps.Add('An active Global Administrator assignment was returned with no principalId and could not be attributed')
+                continue
+            }
+            # Re-checked, not trusted, for the same reason as eligibility: an expired
+            # activation must not keep somebody on the later date.
+            if (-not (Test-AssignmentWindowActive -Record $instance -Now $Now)) { continue }
+            # The filter is the server's; checked again so an ignored filter cannot move
+            # every role holder in the tenant to the later date.
+            if ([string](Get-PropertyValue $instance 'roleDefinitionId') -ne $script:GlobalAdminRoleId) { continue }
+
+            if ($EnabledUserIndex.ContainsKey($principalId)) {
+                & $noteSource $principalId 'Active role'
+                [void]$globalAdmins.Add($principalId)
+            }
+            else { & $expandGroup $principalId 'Active role via group' $true }
+        }
+    }
+    catch {
+        if (-not (Test-PimNotLicensed -ErrorRecord $_)) {
+            $globalAdminGaps.Add("Active Global Administrator assignments, including PIM activations, could not be read: $(Get-PrivilegeReadHint -ErrorRecord $_)")
+        }
     }
 
     # --- PIM eligibility. An empty collection is a real answer: a tenant with no Entra ID
@@ -1549,6 +1621,12 @@ function Get-PrivilegedUserSet {
         # False when Graph answered that the tenant has no PIM license. The note says so,
         # because "no PIM-eligible roles" reads differently when PIM cannot be in use.
         PimLicensed = $pimLicensed
+        # Enabled users with Global Administrator active at $Now, standing or activated.
+        GlobalAdminUserIds = $globalAdmins
+        # Whether that set can be vouched for. Any privilege gap counts too: a role-holding
+        # group whose members could not be read may be the Global Administrator group.
+        GlobalAdminComplete = ($gaps.Count -eq 0 -and $globalAdminGaps.Count -eq 0)
+        GlobalAdminGaps = @($globalAdminGaps)
         CoverageNote = 'Held back: directory roles held directly or through a group, active or PIM-eligible; PIM for Groups eligibility (member or owner) on any group holding a role; and, as a conservative campaign exclusion rather than a role assignment, standing owners of a group that holds an active or PIM-eligible role. Not covered: privilege outside Microsoft Entra directory roles, such as Azure RBAC and app roles.' +
             $(if (-not $pimLicensed) { ' This tenant is not licensed for PIM (Graph answered AadPremiumLicenseRequired), and Microsoft removes eligible role assignments when that license lapses, so no PIM-eligible role was there to hold back.' } else { '' })
     }
@@ -1646,6 +1724,63 @@ function Get-RiskAssessment {
         return @('Low', 'Phone method remains registered, but user reports a policy-allowed passwordless method.')
     }
     return @('Informational', 'No resolved SMS/voice migration exposure.')
+}
+
+function Test-ExternalUser {
+    # Whether a user authenticates with credentials homed outside this tenant, which is what
+    # Microsoft means by an external user when it gives them until 2027-07-01. Not userType:
+    # Microsoft states the two are independent -- a B2B member is external, an internal
+    # guest is not, and internal guests stay on 2027-02-01
+    # (https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq).
+    #
+    # Two signals, from "Understand and manage the properties of B2B guest users"
+    # (https://learn.microsoft.com/entra/external-id/user-properties) and the objectIdentity
+    # resource (https://learn.microsoft.com/graph/api/resources/objectidentity):
+    #
+    #   * An identity whose signInType is 'federated': credentials issued by somebody else
+    #     (ExternalAzureAD, a Microsoft account, google.com, mail one-time passcode, a SAML
+    #     issuer). A local account's identities carry the tenant's own domain under
+    #     'userPrincipalName', 'emailAddress' or 'userName' instead. The signInType is used
+    #     rather than the issuer string because Learn names the issuer two ways for an
+    #     Entra guest (ExternalAzureAD, or the guest's own domain), and either way the
+    #     identity is federated.
+    #   * externalUserState set at all. Before an invitation is redeemed the identities
+    #     still show the host's domain, so without this a pending B2B invitee would read as
+    #     internal. Learn: 'PendingAcceptance' or 'Accepted' for invited users, null for
+    #     everyone else.
+    #
+    # Everything else is internal -- including a user whose identities did not come back.
+    # That is the conservative direction: it gives the earlier date, so an unread property
+    # can make a deadline look closer than it is, never further away.
+    param([Parameter(Mandatory)][AllowNull()]$User)
+
+    if ($null -eq $User) { return $false }
+    if (-not [string]::IsNullOrWhiteSpace([string](Get-PropertyValue $User 'externalUserState'))) { return $true }
+    foreach ($identity in @(Get-PropertyValue $User 'identities')) {
+        if ($null -eq $identity) { continue }
+        if ([string](Get-PropertyValue $identity 'signInType') -eq 'federated') { return $true }
+    }
+    return $false
+}
+
+function Get-UserRetirementDate {
+    # The date Microsoft's blocking prompt applies to one user, as RetirementDate spells it.
+    # Active Global Administrators and external users have until 2027-07-01; everyone else
+    # 2027-02-01. When the Global Administrator read was incomplete only external users
+    # get the later date: a deadline shown too early costs a technician a day of work, one
+    # shown too late costs a user their sign-in.
+    param(
+        [Parameter(Mandatory)][bool]$IsExternal,
+        [Parameter(Mandatory)][bool]$IsActiveGlobalAdmin,
+        [Parameter(Mandatory)][bool]$GlobalAdminComplete
+    )
+
+    #
+    # Literal dates rather than the script-scope constants: this function is lifted into
+    # tests and the sample generator, which do not run the script's top level.
+    if ($IsExternal) { return '2027-07-01' }
+    if ($IsActiveGlobalAdmin -and $GlobalAdminComplete) { return '2027-07-01' }
+    return '2027-02-01'
 }
 
 function Test-UpnExcluded {
@@ -1940,8 +2075,30 @@ function Get-RetirementWording {
     $day = if ($Now.Kind -eq [System.DateTimeKind]::Utc) { $Now.ToLocalTime().Date } else { $Now.Date }
     $passed = $day -ge [datetime]'2027-02-01'
 
+    # The later date has its own tense: between February and July a run is past one date
+    # and before the other, and each sentence follows the date it names. Same FAQ: active
+    # Global Administrators and external users have until 2027-07-01; an internal guest, or
+    # a Global Administrator who is PIM-eligible but has not activated, does not.
+    $laterPassed = $day -ge [datetime]'2027-07-01'
+    $later = if ($laterPassed) {
+        [ordered]@{
+            LaterPassed       = $true
+            LaterBlockedLine  = 'are active Global Administrators or external users, whose later date of 2027-07-01 has also passed: they are stopped at sign-in now, and a phone is their only method that satisfies MFA.'
+            LaterTimelineLine = '2027-07-01  Later date for active Global Administrators and external users - in effect.'
+            LaterTile         = 'The later date for active Global Administrators and external users has passed too. A Global Administrator who was only PIM-eligible, and an internal guest, were on 1 February.'
+        }
+    }
+    else {
+        [ordered]@{
+            LaterPassed       = $false
+            LaterBlockedLine  = 'are active Global Administrators or external users, so Microsoft gives them until 2027-07-01: from then they are stopped at sign-in until they register a passkey.'
+            LaterTimelineLine = '2027-07-01  Later date for active Global Administrators and external users.'
+            LaterTile         = 'Active Global Administrators and external users meet the blocking prompt from this date instead. A Global Administrator who is only PIM-eligible, and an internal guest, stay on 1 February.'
+        }
+    }
+
     if ($passed) {
-        return [PSCustomObject]@{
+        $wording = [ordered]@{
             Passed            = $true
             BlockedLine       = 'are stopped at sign-in now: Microsoft-provided SMS and voice were retired on 2027-02-01, and a phone is their only method that satisfies MFA.'
             NobodyBlockedLine = 'Nobody is stopped at sign-in by the 2027-02-01 retirement: no user holds a phone as their only method that satisfies MFA.'
@@ -1958,9 +2115,11 @@ function Get-RetirementWording {
             HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in by the retirement. The migration below still needs doing.'
             RetirementTile    = 'Microsoft-provided SMS and voice delivery was retired. No opt-out. Only a tenant that had configured a telephony provider, and moved its users to it, kept SMS and voice.'
         }
+        foreach ($key in $later.Keys) { $wording[$key] = $later[$key] }
+        return [PSCustomObject]$wording
     }
 
-    return [PSCustomObject]@{
+    $wording = [ordered]@{
         Passed            = $false
         BlockedLine       = 'are stopped at sign-in from 2027-02-01 until they register a passkey. A phone is their only method that satisfies MFA.'
         NobodyBlockedLine = 'Nobody is stopped at sign-in on 2027-02-01: no user holds a phone as their only method that satisfies MFA.'
@@ -1977,6 +2136,8 @@ function Get-RetirementWording {
         HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in on the retirement date. The migration below still needs doing, but nobody is stopped at sign-in by it.'
         RetirementTile    = 'Microsoft-provided SMS and voice delivery is retired. No opt-out. To keep SMS and voice past it, a telephony provider must be configured and users moved to it before this date.'
     }
+    foreach ($key in $later.Keys) { $wording[$key] = $later[$key] }
+    return [PSCustomObject]$wording
 }
 
 function Get-ExecutiveSummary {
@@ -2056,6 +2217,12 @@ function Get-ExecutiveSummary {
         if ($stoppedAdmins -gt 0) {
             $sentence += " $stoppedAdmins of them are privileged."
         }
+        # Only when the split was determined: blank means unknown, never none.
+        $stoppedLater = [string](Get-PropertyValue $Summary 'BlockedFromJul1')
+        if ($stoppedLater -ne '' -and [int]$stoppedLater -gt 0) {
+            $verb = if ($wording.LaterPassed) { 'was' } else { 'is' }
+            $sentence += " $stoppedLater of them $(if ([int]$stoppedLater -eq 1) { 'is an active Global Administrator or external user' } else { 'are active Global Administrators or external users' }), for whom Microsoft's date $verb 1 July 2027 rather than 1 February."
+        }
         $paragraphs.Add($sentence)
         $paragraphs.Add("Anyone who cannot complete that registration at the moment they are stopped -- no compatible device to hand, signing in from a shared terminal, or on the phone to the help desk from an airport -- is unable to work until they can. $($wording.SummaryUrgency)")
     }
@@ -2121,12 +2288,14 @@ function New-HtmlReport {
 
     $autoEnableDate = [datetime]'2026-09-01'
     $retirementDate = [datetime]'2027-02-01'
+    $laterRetirementDate = [datetime]'2027-07-01'
     $providerDate = [datetime]'2026-10-30'
     # Whole calendar days from the run's local date. Casting the fractional TotalDays to
     # [int] rounded it, so the same day read 53 in the morning and 52 in the afternoon,
     # and disagreed with the narrative drafted from the same summary.
     $daysToAutoEnable = [math]::Max(0, ($autoEnableDate - $now.Date).Days)
     $daysToRetirement = [math]::Max(0, ($retirementDate - $now.Date).Days)
+    $daysToLaterRetirement = [math]::Max(0, ($laterRetirementDate - $now.Date).Days)
     $dayWord = { param([int]$Count) if ($Count -eq 1) { '1 day' } else { "$Count days" } }
 
     # A clamped countdown reads '0 days' forever once the date is behind us, next to a
@@ -2138,6 +2307,7 @@ function New-HtmlReport {
     $retirementPassed = $now -ge $retirementDate
     $autoEnableCount = if ($autoEnablePassed) { 'In effect' } else { & $dayWord $daysToAutoEnable }
     $retirementCount = if ($retirementPassed) { 'Passed' } else { & $dayWord $daysToRetirement }
+    $laterRetirementCount = if ($now -ge $laterRetirementDate) { 'Passed' } else { & $dayWord $daysToLaterRetirement }
     $autoEnableText = if ($autoEnablePassed) {
         'users in SMS or voice scope have been auto-enabled for passkeys and are nudged to register at MFA sign-in. Anyone still listed below was not moved before the date.'
     } else {
@@ -2160,6 +2330,21 @@ function New-HtmlReport {
     $low = & $asInt $Summary.Low
     $candidates = & $asInt $Summary.MigrationCandidates
     $blockedAtRetirement = & $asInt (Get-PropertyValue $Summary 'BlockedAtRetirement')
+
+    # The split by date. Read raw rather than through $asInt, because an empty value means
+    # the Global Administrator read was incomplete or the summary predates the field, and
+    # neither may be printed as a zero.
+    $blockedFeb = [string](Get-PropertyValue $Summary 'BlockedFromFeb1')
+    $blockedJul = [string](Get-PropertyValue $Summary 'BlockedFromJul1')
+    $splitHtml = ''
+    if ($blockedAtRetirement -gt 0) {
+        if ($blockedFeb -ne '' -and $blockedJul -ne '') {
+            $splitHtml = "<div class=`"note`">By date: <strong>$(ConvertTo-SafeHtml $blockedFeb)</strong> on 1 February 2027, and <strong>$(ConvertTo-SafeHtml $blockedJul)</strong> on 1 July 2027, the later date for active Global Administrators and external users. The per-user RetirementDate column says which date applies to whom.</div>"
+        }
+        elseif ([string](Get-PropertyValue $Summary 'GlobalAdminDateComplete') -eq 'False') {
+            $splitHtml = '<div class="note">Which of these users are active Global Administrators, who have until 1 July 2027, could not be determined on this run, so every internal user is shown on 1 February 2027.</div>'
+        }
+    }
 
     # Only actionable rows go in the tables. Low and Informational are in the CSV; putting
     # them here would bury the ten accounts that actually matter under four hundred that don't.
@@ -2502,6 +2687,7 @@ $summaryHtml
 <div class="clock">
 <div><div class="d">$autoEnableCount</div><div class="t"><strong>1 September 2026</strong> &mdash; $autoEnableText</div></div>
 <div><div class="d">$retirementCount</div><div class="t"><strong>1 February 2027</strong> &mdash; $($wording.RetirementTile)</div></div>
+<div><div class="d">$laterRetirementCount</div><div class="t"><strong>1 July 2027</strong> &mdash; $($wording.LaterTile)</div></div>
 </div>
 
 <h2>$($wording.StoppedHeading)</h2>
@@ -2515,6 +2701,7 @@ $wording.HeadlineNobody
 })
 </div>
 </div>
+$splitHtml
 
 <h2>Exposure</h2>
 <div class="bar">$barSegments</div>
@@ -3048,7 +3235,7 @@ $script:NoPasskeyCandidateColumns = @(
 # a file holding only a byte-order mark, which opens as a blank sheet and reads as a failed
 # run. tests/Samples.Tests.ps1 holds both lists to the published samples.
 $script:AssessmentColumns = @(
-    'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'DisplayName', 'UserPrincipalName',
+    'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'DisplayName', 'UserPrincipalName',
     'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
     'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
     'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
@@ -3246,10 +3433,37 @@ function New-TicketExport {
     # is a phone cannot satisfy MFA and meets a mandatory registration prompt
     # (docs/Microsoft-Migration-Background.md). Before the date that is a warning; after
     # it, a description of today.
-    $criticalConsequence = if ($retirementPassed) {
-        "Microsoft-provided`nSMS and voice delivery was retired on 2027-02-01, with no opt-out. If a phone is this`naccount's only MFA method, it is stopped at sign-in now."
-    } else {
-        "When Microsoft-provided`nSMS and voice delivery is retired on 2027-02-01 this account cannot satisfy MFA and will`nbe blocked at sign-in with no opt-out."
+    #
+    # Per row, because the date is: Microsoft gives active Global Administrators and external
+    # users until 2027-07-01 (RetirementDate on the row). A row from an export that predates
+    # the column takes 2027-02-01, the earlier and so the safer date to work to.
+    $rowRetirement = {
+        param($row)
+        $value = [string](Get-PropertyValue $row 'RetirementDate')
+        if ($value -eq '2027-07-01') { [datetime]'2027-07-01' } else { $retirement }
+    }
+    $rowDeadline = {
+        param($row)
+        $date = & $rowRetirement $row
+        if ($today -lt $autoEnable) { $autoEnable } elseif ($today -lt $date) { $date } else { $today }
+    }
+    $criticalConsequenceFor = {
+        param($row)
+        $date = & $rowRetirement $row
+        $dateText = $date.ToString('yyyy-MM-dd')
+        if ($date -eq $retirement) {
+            if ($retirementPassed) {
+                "Microsoft-provided`nSMS and voice delivery was retired on 2027-02-01, with no opt-out. If a phone is this`naccount's only MFA method, it is stopped at sign-in now."
+            } else {
+                "When Microsoft-provided`nSMS and voice delivery is retired on 2027-02-01 this account cannot satisfy MFA and will`nbe blocked at sign-in with no opt-out."
+            }
+        }
+        elseif ($today -ge $date) {
+            "Microsoft-provided`nSMS and voice delivery was retired on 2027-02-01, with no opt-out, and the later date`nfor active Global Administrators and external users, $dateText, has passed too. If a phone`nis this account's only MFA method, it is stopped at sign-in now."
+        }
+        else {
+            "Microsoft-provided`nSMS and voice delivery $(if ($retirementPassed) { 'was' } else { 'is' }) retired on 2027-02-01, with no opt-out. As an active Global`nAdministrator or external user this account has until $dateText; from then, if a phone is`nstill its only MFA method, it is stopped at sign-in."
+        }
     }
     $stoppedPhrase = if ($retirementPassed) { 'have been stopped at sign-in since 2027-02-01' } else { 'are stopped at sign-in on 2027-02-01' }
     $notStoppedPhrase = if ($retirementPassed) { 'None of these was stopped at sign-in by the 2027-02-01 retirement' } else { 'None of these is stopped at sign-in on 2027-02-01' }
@@ -3268,7 +3482,7 @@ Passwordless capable: No
 
 Why this ticket exists
 This account holds a privileged role, is targeted by the Entra SMS/voice authentication
-methods policy, and has no phishing-resistant method registered. $criticalConsequence
+methods policy, and has no phishing-resistant method registered. $(& $criticalConsequenceFor $row)
 
 Next step
 $(Get-TicketNextStep -Row $row)
@@ -3288,7 +3502,7 @@ Do not remove the phone method first. That creates the lockout you are trying to
 "@
         $tickets.Add((New-Ticket -Priority 'P1 - Critical' `
             -Summary "Passkey migration (privileged): $($row.DisplayName)" `
-            -Description $body -DueDate $primaryDeadline -Category 'Identity / MFA migration' `
+            -Description $body -DueDate (& $rowDeadline $row) -Category 'Identity / MFA migration' `
             -ContactName $row.DisplayName -ContactEmail $row.UserPrincipalName `
             -UserId $row.UserId -Risk 'Critical'))
     }
@@ -3326,7 +3540,7 @@ Actions
 "@
         $tickets.Add((New-Ticket -Priority 'P2 - High' `
             -Summary "Passkey migration: $($row.DisplayName)" `
-            -Description $body -DueDate $primaryDeadline -Category 'Identity / MFA migration' `
+            -Description $body -DueDate (& $rowDeadline $row) -Category 'Identity / MFA migration' `
             -ContactName $row.DisplayName -ContactEmail $row.UserPrincipalName `
             -UserId $row.UserId -Risk 'High'))
     }
@@ -3929,7 +4143,10 @@ Write-Host 'Reading enabled users (members and guests)...' -ForegroundColor Cyan
 # mailboxes, room accounts and service identities are enabled users too, and a campaign
 # group that nudges them to register a passkey reaches nobody. Group-based licenses are
 # included in this property, so it reflects what the tenant actually assigns.
-$userSelect = 'id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses'
+#
+# identities and externalUserState decide which retirement date applies (Test-ExternalUser).
+# Both are returned only on $select, and both are listable on /users.
+$userSelect = 'id,displayName,userPrincipalName,userType,accountEnabled,assignedLicenses,identities,externalUserState'
 $signInActivityAvailable = $true
 try {
     $users = Get-GraphCollection -Uri "$script:GraphBase/users?`$select=$userSelect,signInActivity&`$top=500"
@@ -4316,7 +4533,7 @@ $rows = foreach ($user in $enabledUsers) {
     # is stated in the column somebody actually reads.
     $allMethods = if ($registration) { ($methods -join '; ') } else { $script:NoReportRowMarker }
 
-    # Nineteen columns, chosen so the file is readable in Excel. The registration report
+    # Twenty columns, chosen so the file is readable in Excel. The registration report
     # also returns isMfaCapable, isMfaRegistered, and a per-row timestamp; none of them
     # changed what anybody did with the file, and the evidence age is still reported once,
     # as OldestReportRowUtc in the summary. PreferredMethod is the one addition to that
@@ -4332,6 +4549,12 @@ $rows = foreach ($user in $enabledUsers) {
         Reason                = $rowReason
         NextStep              = $nextStep
         BlockedAtRetirement   = ($onlyPhoneBasedMfa -and -not $isExcluded)
+        # The date Microsoft's blocking prompt applies to this user: 2027-07-01 for an
+        # active Global Administrator or an external user, 2027-02-01 for everyone else.
+        # On every row, not only the blocked ones, so a sort by date is a work order.
+        RetirementDate        = Get-UserRetirementDate -IsExternal (Test-ExternalUser -User $user) `
+            -IsActiveGlobalAdmin $privilegeSet.GlobalAdminUserIds.Contains($id) `
+            -GlobalAdminComplete $privilegeSet.GlobalAdminComplete
         DisplayName           = [string](Get-PropertyValue $user 'displayName')
         UserPrincipalName     = $upn
         UserType              = $userType
@@ -4561,6 +4784,15 @@ $summary = [PSCustomObject][ordered]@{
     # than the risk bands, and the one to drive to zero before the date.
     BlockedAtRetirement        = @($candidateRows | Where-Object BlockedAtRetirement).Count
     BlockedAdminsAtRetirement  = @($candidateRows | Where-Object { $_.BlockedAtRetirement -and $_.IsAdmin }).Count
+    # BlockedAtRetirement split by the date the prompt applies to each user, over the same
+    # $candidateRows, so Feb1 + Jul1 = BlockedAtRetirement on every run that reports them.
+    # Both $null, not 0, when the Global Administrator read was incomplete: the rows then
+    # put every internal user on 2027-02-01, which is safe for a deadline but would make
+    # this split claim nobody is on the later date because they are a Global Administrator.
+    BlockedFromFeb1            = $(if ($privilegeSet.GlobalAdminComplete) { @($candidateRows | Where-Object { $_.BlockedAtRetirement -and $_.RetirementDate -eq $script:RetirementDateStandard }).Count } else { $null })
+    BlockedFromJul1            = $(if ($privilegeSet.GlobalAdminComplete) { @($candidateRows | Where-Object { $_.BlockedAtRetirement -and $_.RetirementDate -eq $script:RetirementDateLater }).Count } else { $null })
+    GlobalAdminDateComplete    = $privilegeSet.GlobalAdminComplete
+    GlobalAdminDateGaps        = (@($privilegeSet.GlobalAdminGaps) + @($privilegeSet.Gaps) | Select-Object -Unique) -join ' | '
     # Whether the destination is open. Every instruction this tool issues ends in "register
     # a passkey or Authenticator", which is only actionable if the method is enabled and
     # the user is inside its scope. A tenant can have a perfect work queue and move nobody.
@@ -4825,7 +5057,22 @@ if ($ExportTickets) {
 Write-Host ''
 if ($summary.BlockedAtRetirement -gt 0) {
     $adminNote = if ($summary.BlockedAdminsAtRetirement -gt 0) { " $($summary.BlockedAdminsAtRetirement) of them privileged." } else { '' }
-    Write-Host "$($summary.BlockedAtRetirement) user(s) $($retirementWording.BlockedLine)$adminNote" -ForegroundColor Red
+    if ($summary.GlobalAdminDateComplete) {
+        # Split by the date each user's prompt applies, because the two groups are worked to
+        # different deadlines. Once 2027-02-01 has gone by and 2027-07-01 has not, the later
+        # group is the one a technician can still get ahead of, so it is printed first.
+        $standardLine = if ($summary.BlockedFromFeb1 -gt 0) { "$($summary.BlockedFromFeb1) user(s) $($retirementWording.BlockedLine)" } else { $null }
+        $laterLine = if ($summary.BlockedFromJul1 -gt 0) { "$($summary.BlockedFromJul1) user(s) $($retirementWording.LaterBlockedLine)" } else { $null }
+        $ordered = if ($retirementWording.Passed -and -not $retirementWording.LaterPassed) { @($laterLine, $standardLine) } else { @($standardLine, $laterLine) }
+        foreach ($line in $ordered | Where-Object { $_ }) { Write-Host $line -ForegroundColor Red }
+        if ($summary.BlockedAdminsAtRetirement -gt 0) { Write-Host "$($summary.BlockedAdminsAtRetirement) of these $($summary.BlockedAtRetirement) are privileged." -ForegroundColor Red }
+    }
+    else {
+        Write-Host "$($summary.BlockedAtRetirement) user(s) $($retirementWording.BlockedLine)$adminNote" -ForegroundColor Red
+        # Unknown is not zero: the rows put every internal user on the earlier date rather
+        # than claim the later one for somebody this run could not show was entitled to it.
+        Write-Host "Which of them are active Global Administrators, who have until $script:RetirementDateLater, could not be determined; every internal user is shown on $script:RetirementDateStandard. External users are still shown on $script:RetirementDateLater." -ForegroundColor Yellow
+    }
     Write-Host 'This is the number to drive to zero. Everything else is posture.' -ForegroundColor Red
 }
 else {
@@ -5092,6 +5339,7 @@ if ($caReadable -and $authStrengthsReadable) {
 
 Write-Host "`n2026-09-01  Passkey auto-enablement and registration nudge $(if ($assessmentStartUtc -lt [datetime]'2026-09-01') { 'begins' } else { 'began - already in effect' })." -ForegroundColor Yellow
 Write-Host $retirementWording.TimelineLine -ForegroundColor Red
+Write-Host $retirementWording.LaterTimelineLine -ForegroundColor $(if ($retirementWording.LaterPassed) { 'Red' } else { 'Yellow' })
 Write-Host 'Passkey deployment guide: https://aka.ms/passkey-deployment-guide' -ForegroundColor Cyan
 Write-Host 'Read-only run. No tenant settings were changed.' -ForegroundColor Green
 

@@ -412,6 +412,7 @@ function Get-EstateRollup {
                 if ($confidence -eq 'LowerBound' -and $findings -le 0) { 0 } else { 1 }
             }; Ascending = $true }, `
         @{ Expression = { ConvertTo-Count (Get-Column $_ 'BlockedAtRetirement') }; Descending = $true }, `
+        @{ Expression = { ConvertTo-Count (Get-Column $_ 'BlockedFromFeb1') }; Descending = $true }, `
         @{ Expression = { ConvertTo-Count (Get-Column $_ 'Critical') }; Descending = $true }, `
         @{ Expression = { ConvertTo-Count (Get-Column $_ 'High') }; Descending = $true }
 
@@ -549,6 +550,12 @@ $names
             $confidence = [string](Get-Column $_ 'AssessmentConfidence')
             $rowBlocked = ConvertTo-Count (Get-Column $_ 'BlockedAtRetirement')
             $rowAdmins = ConvertTo-Count (Get-Column $_ 'BlockedAdminsAtRetirement')
+            # How many of the stranded have until 2027-07-01 (active Global Administrators
+            # and external users). Read as text, because blank -- an incomplete Global
+            # Administrator read, or a sweep from a build that predates the split -- is
+            # unknown and is left out of the cell rather than shown as a zero.
+            $rowLater = [string](Get-Column $_ 'BlockedFromJul1')
+            $laterNote = if ($rowLater -match '^\d+$' -and [int]$rowLater -gt 0) { " <span class='sub'>($rowLater on 1 July)</span>" } else { '' }
 
             $rowClass = if ($status -ne 'Success') { ' class="failed"' }
                         elseif ($rowBlocked -gt 0) { ' class="urgent"' }
@@ -564,8 +571,8 @@ $names
             }
 
             $blockedCell = if ($status -ne 'Success') { '&mdash;' }
-                           elseif ($rowBlocked -gt 0 -and $rowAdmins -gt 0) { "<strong>$rowBlocked</strong> <span class='sub'>($rowAdmins admin)</span>" }
-                           elseif ($rowBlocked -gt 0) { "<strong>$rowBlocked</strong>" }
+                           elseif ($rowBlocked -gt 0 -and $rowAdmins -gt 0) { "<strong>$rowBlocked</strong> <span class='sub'>($rowAdmins admin)</span>$laterNote" }
+                           elseif ($rowBlocked -gt 0) { "<strong>$rowBlocked</strong>$laterNote" }
                            else { '0' }
 
             @"

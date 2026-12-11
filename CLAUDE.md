@@ -10,6 +10,7 @@ Two dates drive everything and are hardcoded in the scripts:
 
 - **2026-09-01** — passkey auto-enablement and the registration nudge began (now in the past; code branches on this).
 - **2027-02-01** — Microsoft-provided SMS and voice delivery is retired, with no opt-out. Users whose only MFA method is a phone are blocked at sign-in.
+- **2027-07-01** — the same, for Global Administrators while the role is active and for external users. A PIM-eligible Global Administrator who has not activated, and an internal guest, stay on 2027-02-01. Each row's `RetirementDate` carries the date; `Get-UserRetirementDate` decides it.
 
 The report distinguishes two populations that are easy to conflate, and that distinction is the point of the tool:
 
@@ -111,7 +112,7 @@ Anything unrecognized is treated as **not surviving** and **not a passkey**, so 
 
 ### The passkey outputs
 
-The assessment CSV is nineteen columns. `PasskeyMethods` (blank = no passkey) and `PrivilegeSource` (blank = no directory role found) follow the `PhoneMethodsRegistered` convention: a list column whose blank means none.
+The assessment CSV is twenty columns. `RetirementDate` (after `BlockedAtRetirement`) is `2027-07-01` for an active Global Administrator (`Get-PrivilegedUserSet`'s `GlobalAdminUserIds`) or an external user (`Test-ExternalUser`: a `federated` identity or any `externalUserState`, never `userType`), else `2027-02-01`. When `GlobalAdminComplete` is false every internal user gets the earlier date and `BlockedFromFeb1`/`BlockedFromJul1` are `$null`. `PasskeyMethods` (blank = no passkey) and `PrivilegeSource` (blank = no directory role found) follow the `PhoneMethodsRegistered` convention: a list column whose blank means none.
 
 Two actionable exports are written on every run by **one** function, `Get-NoPasskeyCandidate`, so their counts cannot diverge:
 

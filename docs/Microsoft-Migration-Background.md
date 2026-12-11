@@ -26,6 +26,7 @@ Organizations with a regulatory or operational requirement for phone-based deliv
 | 2026-09-18 | Customer-managed telecom provider pricing becomes available. |
 | 2026-10-30 | Supported customer-managed providers can be configured. |
 | 2027-02-01 | Microsoft-provided SMS and voice delivery is retired. Users whose only MFA method is a phone number can no longer satisfy MFA and face a mandatory registration prompt. |
+| 2027-07-01 | The same, for Global Administrators while the role is active and for external users. A Global Administrator who is only PIM-eligible and has not activated, and an internal guest, are on 2027-02-01 ([FAQ](https://learn.microsoft.com/en-us/entra/identity/authentication/concept-sms-voice-retirement-faq)). The assessment's `RetirementDate` column says which date applies to each user. |
 
 A temporary opt-out is available for the 2026-09-01 through 2027-02-01 changes, to allow time for telecom provider configuration or migration to other methods. **There is no opt-out for the 2027-02-01 enforcement,** and it applies to all tenants.
 

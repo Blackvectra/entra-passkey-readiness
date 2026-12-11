@@ -793,6 +793,13 @@ end {
             # stranded -- only by risk band, which counts a different population.
             BlockedAtRetirement        = & $get 'BlockedAtRetirement'
             BlockedAdminsAtRetirement  = & $get 'BlockedAdminsAtRetirement'
+            # BlockedAtRetirement split by the date Microsoft gives each user: 2027-07-01
+            # for active Global Administrators and external users, 2027-02-01 for everyone
+            # else. Blank when the tenant's Global Administrator read was incomplete, or the
+            # tenant was assessed by a build that predates the split -- unknown, not zero.
+            BlockedFromFeb1            = & $get 'BlockedFromFeb1'
+            BlockedFromJul1            = & $get 'BlockedFromJul1'
+            GlobalAdminDateComplete    = & $get 'GlobalAdminDateComplete'
             PasswordlessCapableInScope = & $get 'PasswordlessCapableInScope'
             # Passkey adoption per tenant. Counted over every enabled user by the
             # assessment, not over its migration candidates, so the column compares
@@ -1110,6 +1117,7 @@ end {
                 if ($confidence -ne 'Complete' -and $findings -le 0) { 0 } else { 1 }
             }; Ascending = $true }, `
         @{ Expression = { & $asCount (& $readColumn $_ 'BlockedAtRetirement') }; Descending = $true }, `
+        @{ Expression = { & $asCount (& $readColumn $_ 'BlockedFromFeb1') }; Descending = $true }, `
         @{ Expression = { & $asCount (& $readColumn $_ 'Critical') }; Descending = $true }, `
         @{ Expression = { & $asCount (& $readColumn $_ 'High') }; Descending = $true }
 
@@ -1126,7 +1134,8 @@ end {
         'Customer', 'TenantProfile', 'TenantId', 'Status', 'AssessmentConfidence', 'RegistrationCampaignState',
         'PolicyMigrationState', 'SmsPolicyState', 'VoicePolicyState', 'EnabledUsersAssessed',
         'MigrationCandidates', 'Critical', 'High', 'Moderate', 'Low', 'BlockedAtRetirement',
-        'BlockedAdminsAtRetirement', 'PasswordlessCapableInScope',
+        'BlockedAdminsAtRetirement', 'BlockedFromFeb1', 'BlockedFromJul1', 'GlobalAdminDateComplete',
+        'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'NoPasskeyNonprivileged',
         'CampaignCandidates', 'NoPasskeyPrivilegedOmitted', 'CampaignPrivilegedOmitted',
         'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted',

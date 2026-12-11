@@ -103,7 +103,7 @@ begin {
         'LegacyPerUserMfaInForce', 'LegacyPerUserMfaUnreadable',
         'MigrationCandidates', 'Critical', 'High', 'Moderate', 'Low', 'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'BlockedAtRetirement', 'BlockedAdminsAtRetirement',
-        'UsersInPasskeyScope', 'UsersInAuthenticatorScope',
+        'BlockedFromJul1', 'UsersInPasskeyScope', 'UsersInAuthenticatorScope',
         'BlockedOutsidePasskeyScope', 'BlockedOutsideAuthenticatorScope', 'BlockedWithNoDestination',
         'UsersDefaultingToPhonePrompt', 'UsersExcludedByPattern', 'UsersMissingFromReport',
         'StaleAccountsInActionList', 'NeverSignedInInActionList',
@@ -464,6 +464,14 @@ begin {
             param($v) "BlockedWithNoDestination $($v.BlockedWithNoDestination) and BlockedAdminsAtRetirement $($v.BlockedAdminsAtRetirement) should not exceed BlockedAtRetirement $($v.BlockedAtRetirement), which should not exceed MigrationCandidates $($v.MigrationCandidates)."
         }
 
+        # A part of BlockedAtRetirement, so never more than it. Null when the assessment could
+        # not tell who is an active Global Administrator, and the check then reads not checked.
+        & $add 'BlockedLater' @('BlockedFromJul1', 'BlockedAtRetirement') {
+            param($v) $v.BlockedFromJul1 -le $v.BlockedAtRetirement
+        } {
+            param($v) "BlockedFromJul1 $($v.BlockedFromJul1) should not exceed BlockedAtRetirement $($v.BlockedAtRetirement)."
+        }
+
         & $add 'Candidates' @('MigrationCandidates', 'EnabledUsersAssessed') {
             param($v) $v.MigrationCandidates -le $v.EnabledUsersAssessed
         } {
@@ -550,6 +558,9 @@ The reader is a business owner, not an engineer. Write plainly, in US English.
 The data is a JSON object of aggregate counts from one tenant. Field meanings:
 - BlockedAtRetirement: users whose only MFA method is a phone. From the retirement date they
   meet a passkey registration prompt they cannot skip, and cannot get in until they complete it. The number to drive to zero.
+- BlockedFromJul1: the part of BlockedAtRetirement who are active Global Administrators or
+  external users. Microsoft gives them until 1 July 2027 instead of 1 February 2027. Null means
+  the assessment could not tell; then say every blocked user should be treated as due on 1 February.
 - BlockedWithNoDestination: of those, users outside the scope of every method that survives. No
   campaign moves them until a policy changes. Always first if above zero.
 - UsersWithPasskey / UsersWithoutPasskey: registered passkeys over every enabled user.

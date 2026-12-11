@@ -484,6 +484,58 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             $t.Critical.DueDate | Should -Be $expected
         }
     }
+
+    Context 'a row on the later date works to it' {
+        # Microsoft gives active Global Administrators and external users until 2027-07-01.
+        # Their tickets say so and fall due on that date, not on 1 February; once it too has
+        # passed they read as now and fall due on the day raised. Priority is unchanged.
+        BeforeAll {
+            function Get-LaterTicketAt {
+                param([datetime]$At, [string]$Name)
+                $critical = New-HighRow -Name 'Root' -Blocked $true -Admin $true
+                $critical.Risk = 'Critical'
+                $critical | Add-Member -NotePropertyName RetirementDate -NotePropertyValue '2027-07-01'
+                $high = New-HighRow -Name 'Guest' -Blocked $true
+                $high | Add-Member -NotePropertyName RetirementDate -NotePropertyValue '2027-07-01'
+                $path = Join-Path $script:TicketDir "${Name}_Tickets.csv"
+                $null = New-TicketExport -Rows @($critical, $high) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $At
+                $tickets = @(Import-Csv -LiteralPath $path)
+                [PSCustomObject]@{
+                    Critical = @($tickets | Where-Object Risk -eq 'Critical')[0]
+                    High     = @($tickets | Where-Object Risk -eq 'High')[0]
+                }
+            }
+        }
+
+        It 'is due on 2027-07-01 and says the account has until then, before 1 February' {
+            $t = Get-LaterTicketAt -At $script:BeforeCutoff -Name 'later-before'
+            $t.Critical.DueDate | Should -Be '2027-07-01'
+            $t.High.DueDate | Should -Be '2027-07-01'
+            $t.Critical.Priority | Should -Be 'P1 - Critical'
+            ($t.Critical.Description -replace '\s+', ' ') | Should -Match 'this account has until 2027-07-01'
+        }
+
+        It 'is still due on 2027-07-01 between the two dates' {
+            $t = Get-LaterTicketAt -At $script:AfterCutoff -Name 'later-between'
+            $t.Critical.DueDate | Should -Be '2027-07-01'
+            ($t.Critical.Description -replace '\s+', ' ') | Should -Match 'was retired on 2027-02-01, with no opt-out. As an active Global Administrator'
+        }
+
+        It 'reads as now and is due the day raised once 2027-07-01 has passed' {
+            $t = Get-LaterTicketAt -At ([datetime]::new(2027, 8, 2, 9, 0, 0, [System.DateTimeKind]::Local)) -Name 'later-after'
+            $t.Critical.DueDate | Should -Be '2027-08-02'
+            $t.High.DueDate | Should -Be '2027-08-02'
+            ($t.Critical.Description -replace '\s+', ' ') | Should -Match '2027-07-01, has passed too'
+            $t.Critical.Description | Should -Not -Match 'has until'
+        }
+
+        It 'treats a row without the column, from an older export, as due on 2027-02-01' {
+            $row = New-HighRow -Name 'Old' -Blocked $true
+            $path = Join-Path $script:TicketDir 'older_Tickets.csv'
+            $null = New-TicketExport -Rows @($row) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            @(Import-Csv -LiteralPath $path)[0].DueDate | Should -Be '2027-02-01'
+        }
+    }
 }
 
 Describe 'The work queue and the headline number are the same people' {

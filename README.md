@@ -397,8 +397,10 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `EnabledUsersAssessed` | Enabled users the assessment covered |
 | `MigrationCandidates` | Users in policy scope or with a phone method registered |
 | `Critical` / `High` / `Moderate` / `Low` | Risk-band counts. Together they equal `MigrationCandidates`. |
-| `BlockedAtRetirement` | **Users stopped at sign-in on 2027-02-01.** The column the estate is ranked on. |
+| `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** The column the estate is ranked on. |
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
+| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by the date that applies: 2027-07-01 for active Global Administrators and external users, 2027-02-01 for everyone else. Blank when that tenant's Global Administrator read was incomplete. See [Two retirement dates](#two-retirement-dates). |
+| `GlobalAdminDateComplete` | Whether the split above could be determined |
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
 | `NoPasskeyNonprivileged` | Rows in that tenant's `_NoPasskey_Nonprivileged.csv`: known, enabled, in-scope nonprivileged users without a registered passkey. The wider rollout figure. Not everyone without a passkey: privileged users, users missing from the registration report and pattern-excluded users are outside it. |
@@ -770,8 +772,10 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `PasswordlessCapableInScope` | In-scope users who already have a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption across every enabled user, not just migration candidates. With `UsersMissingFromReport` they sum to `EnabledUsersAssessed`. See [Who has a passkey](#who-has-a-passkey). |
 | `CampaignCandidates` | Rows in `_SmsVoiceUsers_NoPasskey.csv`: a phone method registered, no passkey, not excluded. Always equal to the row count of the file `CampaignCandidateListPath` names. See [The no-passkey exports](#the-no-passkey-exports). |
-| `BlockedAtRetirement` | **Users stopped at sign-in on 2027-02-01.** A phone is their only method that satisfies MFA. The number to drive to zero. |
+| `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** A phone is their only method that satisfies MFA. The number to drive to zero. |
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
+| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by date. They sum to it. Both `null`, not 0, when the Global Administrator read was incomplete. |
+| `GlobalAdminDateComplete` / `GlobalAdminDateGaps` | Whether active Global Administrators could be determined, and if not, which read failed |
 | `UnrecognizedMethods` | Any registered method name this tool does not classify. Treated as not surviving, so affected users read as more exposed. |
 | `StaleAccountsInActionList` / `NeverSignedInInActionList` | How much of the work queue is probably not a person. Check these against your leaver process before anybody starts chasing names. |
 | `UsersMissingFromReport` | Enabled users with no row in the registration report (see Limitations) |
@@ -784,7 +788,8 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `Risk` | string | Critical, High, Moderate, Low, or Informational. See [docs/Risk-Classification.md](docs/Risk-Classification.md). |
 | `Reason` | string | Plain-language justification for the risk band. |
 | `NextStep` | string | What to do about this user, specific to what they have registered. Same wording as the HTML report and the ticket queue, so the three cannot disagree. Every sequence registers the surviving method before removing the phone method. |
-| `BlockedAtRetirement` | bool | **The stopped-at-sign-in flag.** A phone method is registered and nothing else the user holds both survives the retirement and satisfies MFA. These are the accounts stopped at sign-in on 2027-02-01. See [Who actually gets stopped](#who-actually-gets-stopped). |
+| `BlockedAtRetirement` | bool | **The stopped-at-sign-in flag.** A phone method is registered and nothing else the user holds both survives the retirement and satisfies MFA. These are the accounts stopped at sign-in on their `RetirementDate`. See [Who actually gets stopped](#who-actually-gets-stopped). |
+| `RetirementDate` | date | The date Microsoft's blocking prompt applies to this user: `2027-07-01` for an active Global Administrator or an external user, `2027-02-01` for everyone else. On every row, so a sort by it is a work order. See [Two retirement dates](#two-retirement-dates). |
 | `DisplayName` | string | Directory display name. |
 | `UserPrincipalName` | string | UPN. |
 | `UserType` | string | `Member` or `Guest`. |
@@ -1011,6 +1016,14 @@ If the question is "will any of my users turn up on a Monday and be unable to wo
 Microsoft's blocking prompt on 2027-02-01 applies to users whose **only available MFA method is SMS or voice**. That is narrower than the risk bands, which measure whether a user holds a *passwordless* method. Microsoft Authenticator push is not passwordless and is also not being retired, so somebody holding it is `High` and is not stopped.
 
 Stopped is not locked out, and the tool never says it is. Microsoft's [retirement FAQ](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq) answers "Are customers going to get locked out?" with no: these users meet a passkey registration prompt they cannot skip, and get in by completing it. The work this count measures is the users who cannot complete it on the spot, and the help-desk time that costs on the day.
+
+### Two retirement dates
+
+The same [FAQ](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq) gives two groups until **2027-07-01**: Global Administrators while the role is active, and external users. Everyone else is on 2027-02-01, including a Global Administrator who is only PIM-eligible and has not activated, and an internal guest. Each row's `RetirementDate` says which applies, and the summary splits `BlockedAtRetirement` into `BlockedFromFeb1` and `BlockedFromJul1`.
+
+- **Active Global Administrator** means the role is in force when the assessment runs: a standing assignment, direct or through a role-assignable group, or a PIM activation running at that moment (`/roleManagement/directory/roleAssignmentScheduleInstances`, under the `RoleManagement.Read.Directory` already requested). A Global Administrator who activates only now and then is on 2027-02-01 on a run made between activations. That is the earlier date, so the safe one.
+- **External** is decided by how the user signs in, not by `userType`, because Microsoft [states the two are independent](https://learn.microsoft.com/entra/external-id/user-properties): a user with a `federated` sign-in identity (another Entra organization, a Microsoft account, Google, email one-time passcode, a SAML provider), or with any `externalUserState`, which also catches an invitation not yet redeemed. A B2B member is external; an internal guest is not.
+- **When the Global Administrator read fails**, every internal user is shown on 2027-02-01 and both split counts are `null`. A deadline shown too early costs a technician time; one shown too late costs a user their sign-in.
 
 The two populations cut across each other. From the sample data:
 
