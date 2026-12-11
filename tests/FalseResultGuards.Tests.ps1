@@ -760,6 +760,52 @@ Describe 'The work queue and the headline number are the same people' {
         $entry.DoThis | Should -Not -Match 'passkey'
     }
 
+    It 'gives external users who are not phone-only a fix that is not a passkey, <Case>' -ForEach @(
+        # A passkey cannot be registered for external users in the resource tenant, and the
+        # campaign lists leave them out, so neither "register a FIDO2 key" nor "include in
+        # the passkey campaign" is a step anyone can follow for them.
+        @{ Case = 'admin'; Admin = 'True'; UserType = 'Member'; Legacy = 'disabled'; Priority = '2 - Admin' }
+        @{ Case = 'guest'; Admin = 'False'; UserType = 'Guest'; Legacy = 'disabled'; Priority = '3 - Migrate' }
+        @{ Case = 'B2B member'; Admin = 'False'; UserType = 'Member'; Legacy = 'disabled'; Priority = '3 - Migrate' }
+        @{ Case = 'on legacy MFA'; Admin = 'False'; UserType = 'Member'; Legacy = 'enforced'; Priority = '3 - Migrate' }
+    ) {
+        $row = [PSCustomObject]@{
+            Risk = 'High'; BlockedAtRetirement = 'False'; IsAdmin = $Admin; DisplayName = 'Partner'
+            UserPrincipalName = 'partner_contoso-example.com#EXT#@fabrikam-example.com'; UserType = $UserType; PerUserMfaState = $Legacy
+            DaysSinceLastSignIn = '2'; InSmsPolicyScope = 'True'; InVoicePolicyScope = 'False'
+            PhoneMethodsRegistered = 'mobilePhone'; AllMethodsRegistered = 'mobilePhone; microsoftAuthenticatorPush'
+            RetirementDate = '2027-07-01'; ExternalUser = 'True'
+        }
+        $entry = @(New-ActionList -Rows @($row))[0]
+        $entry.Priority | Should -Be $Priority
+        $entry.Problem | Should -Match '^External (user|admin)'
+        $entry.DoThis | Should -Match 'Microsoft Authenticator or another surviving method'
+        $entry.DoThis | Should -Match 'not register|cannot be registered|out of the passkey campaign'
+        $entry.DoThis | Should -Not -Match 'FIDO2|register a passkey|Include in the passkey'
+    }
+
+    It 'keeps the legacy conversion step for an external user on legacy MFA' {
+        $row = [PSCustomObject]@{
+            Risk = 'High'; BlockedAtRetirement = 'False'; IsAdmin = 'False'; DisplayName = 'Partner'
+            UserPrincipalName = 'partner_contoso-example.com#EXT#@fabrikam-example.com'; UserType = 'Member'; PerUserMfaState = 'enforced'
+            DaysSinceLastSignIn = '2'; InSmsPolicyScope = 'True'; InVoicePolicyScope = 'False'
+            PhoneMethodsRegistered = 'mobilePhone'; AllMethodsRegistered = 'mobilePhone; microsoftAuthenticatorPush'
+            RetirementDate = '2027-07-01'; ExternalUser = 'True'
+        }
+        @(New-ActionList -Rows @($row))[0].DoThis | Should -Match 'legacy per-user MFA'
+    }
+
+    It 'asks the role owner about an external admin' {
+        $row = [PSCustomObject]@{
+            Risk = 'Critical'; BlockedAtRetirement = 'False'; IsAdmin = 'True'; DisplayName = 'Partner'
+            UserPrincipalName = 'partner_contoso-example.com#EXT#@fabrikam-example.com'; UserType = 'Member'; PerUserMfaState = 'disabled'
+            DaysSinceLastSignIn = '2'; InSmsPolicyScope = 'True'; InVoicePolicyScope = 'False'
+            PhoneMethodsRegistered = 'mobilePhone'; AllMethodsRegistered = 'mobilePhone; microsoftAuthenticatorPush'
+            RetirementDate = '2027-07-01'; ExternalUser = 'True'
+        }
+        @(New-ActionList -Rows @($row))[0].DoThis | Should -Match 'still needs'
+    }
+
     It 'gives an internal user the date on their row, not a fixed 2027-02-01' {
         $row = [PSCustomObject]@{
             Risk = 'Critical'; BlockedAtRetirement = 'True'; IsAdmin = 'True'; DisplayName = 'Root'

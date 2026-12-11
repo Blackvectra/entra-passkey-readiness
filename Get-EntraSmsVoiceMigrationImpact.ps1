@@ -3012,6 +3012,16 @@ function Get-ActionListEntry {
     elseif ($blocked) {
         "A phone is the only MFA that still works after $deadline" + $(if ($admin) { ' - and this is an admin' } else { '' })
     }
+    # External users who are not phone-only: the passkey fixes below (a FIDO2 key for an
+    # admin, the registration campaign for the rest) are ones they cannot follow in this
+    # tenant, and the campaign lists already leave them out.
+    elseif ($external) {
+        $what = if ($admin) { 'admin without a phishing-resistant method' }
+            elseif ($legacy) { "user on legacy per-user MFA ($legacyState)" }
+            elseif ($inScope) { 'user in SMS/voice policy scope' }
+            else { 'user with a phone registered outside every policy scope' }
+        "External ${what}; a passkey cannot be registered for them in this tenant yet"
+    }
     elseif ($admin) {
         'Admin without a phishing-resistant method' + $(if ($legacy) { " (legacy MFA $legacyState)" } else { '' })
     }
@@ -3026,6 +3036,14 @@ function Get-ActionListEntry {
     }
     elseif ($blocked -and $external) {
         $step = 'Have them register Microsoft Authenticator or another surviving method in this tenant, or trust MFA from their home tenant in cross-tenant access settings if it uses Microsoft Entra. Remove the phone once that works.'
+        if ($stale) { $step = "Dormant - confirm this external user still needs access first. Then: $step" }
+        $step
+    }
+    elseif ($external) {
+        $step = 'A passkey cannot be registered for external users in this tenant yet, so keep them out of the passkey campaign. Confirm they hold Microsoft Authenticator or another surviving method here, or trust MFA from their home tenant in cross-tenant access settings if it uses Microsoft Entra.'
+        if ($legacy) { $step = "Convert off legacy per-user MFA ($legacyState) first. $step" }
+        if ($admin) { $step += " Confirm with the role's owner that this external account still needs it." }
+        if ($hasPhone) { $step += ' Remove the phone once that works.' }
         if ($stale) { $step = "Dormant - confirm this external user still needs access first. Then: $step" }
         $step
     }
