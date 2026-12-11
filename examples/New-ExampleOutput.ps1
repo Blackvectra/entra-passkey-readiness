@@ -426,9 +426,11 @@ $summary | Add-Member -NotePropertyName PrivilegeDiscoveryGaps -NotePropertyValu
 # through the function a real run calls.
 $mfaCoverage = Get-MfaCoverage -Rows $rows
 $scriptPath = Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1'
-Export-AssessmentCsv -Data $mfaCoverage.Satisfied -Path (Join-Path $examplesDir 'Example-MfaSatisfied.csv') `
+$mfaSatisfiedPath = Join-Path $examplesDir 'Example-MfaSatisfied.csv'
+$mfaNeedsSetupPath = Join-Path $examplesDir 'Example-MfaNeedsSetup.csv'
+Export-AssessmentCsv -Data $mfaCoverage.Satisfied -Path $mfaSatisfiedPath `
     -HeaderWhenEmpty (Get-ScriptArrayVariable -Path $scriptPath -Name 'MfaSatisfiedColumns') -SkipAclHardening
-Export-AssessmentCsv -Data $mfaCoverage.NeedsSetup -Path (Join-Path $examplesDir 'Example-MfaNeedsSetup.csv') `
+Export-AssessmentCsv -Data $mfaCoverage.NeedsSetup -Path $mfaNeedsSetupPath `
     -HeaderWhenEmpty (Get-ScriptArrayVariable -Path $scriptPath -Name 'MfaNeedsSetupColumns') -SkipAclHardening
 
 $ticketPath = Join-Path $examplesDir 'Example-Tickets.csv'
@@ -487,7 +489,9 @@ New-EstateReportHtml -Rollup (Get-EstateRollup -Rows $estateRows -GeneratedAt ([
     -GeneratedAt ([datetime]'2026-08-18T09:00:00') -SourceName 'SweepSummary_20260818_090000.csv' |
     Out-File -LiteralPath $estatePath -Encoding utf8 -Force
 
-$generated = @($assessmentPath, $actionListPath, $noPasskeyPath, $campaignPath, $ticketPath, $reportPath, $estatePath)
+# Every sample written above belongs here: one left out is CRLF on Windows and fails the
+# byte-for-byte regeneration test there only, which is how the MFA coverage pair first broke CI.
+$generated = @($assessmentPath, $actionListPath, $noPasskeyPath, $campaignPath, $mfaSatisfiedPath, $mfaNeedsSetupPath, $ticketPath, $reportPath, $estatePath)
 
 # Export-Csv ends records with [Environment]::NewLine, so the same inputs give CRLF on
 # Windows and LF elsewhere. A real export may keep its platform's endings; the published

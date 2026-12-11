@@ -434,6 +434,22 @@ Describe 'Rows that have been through a CSV sort the same as rows that have not'
     }
 }
 
+Describe 'Every sample the generator writes is pinned to LF' {
+    # Export-Csv writes CRLF on Windows. The generator rewrites the files in its $generated
+    # list to LF; a sample written but left off that list regenerates differently on Windows
+    # only, so the byte-for-byte test above fails there and nowhere a contributor runs it.
+    It 'lists every -Path the generator writes to in $generated' {
+        $text = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'examples/New-ExampleOutput.ps1') -Raw
+        $written = @([regex]::Matches($text, '(?m)^(?:\$null = )?(?:Export-AssessmentCsv|New-TicketExport|New-HtmlReport)\b[^\r\n]*?-Path (\$\w+)') |
+                ForEach-Object { $_.Groups[1].Value }) + @([regex]::Matches($text, 'Out-File -LiteralPath (\$\w+)') | ForEach-Object { $_.Groups[1].Value })
+        $listLine = [regex]::Match($text, '(?m)^\$generated = @\(([^)]*)\)').Groups[1].Value
+        $listed = @($listLine -split ',\s*' | ForEach-Object { $_.Trim() })
+
+        $written.Count | Should -BeGreaterThan 8
+        @($written | Where-Object { $_ -notin $listed }) | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'The empty-file headers match the published schema' {
     # A run with nobody to export writes these header lists instead of a bare byte-order
     # mark. They are a second copy of each schema, so they are held to the samples, which
