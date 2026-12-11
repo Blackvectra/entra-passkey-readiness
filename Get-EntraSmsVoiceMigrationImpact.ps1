@@ -2103,6 +2103,7 @@ function Get-RetirementWording {
             ExternalNextStep  = 'External user: a passkey could not be registered for external users in this tenant when assessed (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues), and their date of 2027-07-01 has passed. Have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
             ExternalSummary   = 'are external users whose only MFA method here is a phone. Their date, 1 July 2027, has passed. They are counted apart from the users above because they could not register a passkey in this tenant when assessed; they need another surviving method here, or MFA trusted from their home organization.'
             ExternalPrivilegedNextStep = 'Privileged external user: a passkey could not be registered for external users in this tenant when assessed (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues). They already hold a method in this tenant that survives the retirement: confirm it with a real sign-in, then remove the phone. If their organization uses Microsoft Entra, you can also trust MFA from their home tenant in cross-tenant access settings. Confirm with whoever owns the role that this external account still needs it.'
+            ExternalOtherNextStep = 'External user: a passkey could not be registered for external users in this tenant when assessed (https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues). Leave them out of the passkey registration campaign (its lists already do). Confirm they hold Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove any phone method only once that is confirmed with a real sign-in.'
         }
     }
     else {
@@ -2115,6 +2116,7 @@ function Get-RetirementWording {
             ExternalNextStep  = 'External user: a passkey cannot be registered for external users in this tenant yet; Microsoft plans to add support, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.'
             ExternalSummary   = 'are external users whose only MFA method here is a phone. Their date is 1 July 2027. They are counted apart from the users above because they cannot register a passkey in this tenant yet; before that date they need another surviving method here, or MFA trusted from their home organization.'
             ExternalPrivilegedNextStep = 'Privileged external user: a passkey cannot be registered for external users in this tenant yet, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. They already hold a method in this tenant that survives the retirement: confirm it with a real sign-in, then remove the phone. If their organization uses Microsoft Entra, you can also trust MFA from their home tenant in cross-tenant access settings. Confirm with whoever owns the role that this external account still needs it.'
+            ExternalOtherNextStep = 'External user: a passkey cannot be registered for external users in this tenant yet, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Leave them out of the passkey registration campaign (its lists already do). Confirm they hold Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove any phone method only once that is confirmed with a real sign-in.'
         }
     }
 
@@ -3560,10 +3562,6 @@ function New-TicketExport {
     # instruction in the privileged and High tickets is one they cannot follow in this tenant
     # yet (Get-RetirementWording has the sources). One builder, so the two bands cannot drift.
     # A row that predates the ExternalUser column reads as internal.
-    $isExternalPhoneOnly = {
-        param($row)
-        (Test-RowFlag (Get-PropertyValue $row 'BlockedAtRetirement')) -and (Test-RowFlag (Get-PropertyValue $row 'ExternalUser'))
-    }
     $newExternalTicket = {
         param($row)
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
@@ -3585,8 +3583,12 @@ function New-TicketExport {
         # comes from the wording, never the row: a row exported before the row carried
         # ExternalPrivilegedNextStep holds the privileged passkey instruction.
         $phoneOnly = Test-RowFlag (Get-PropertyValue $row 'BlockedAtRetirement')
-        $heading = if ($phoneOnly) { 'EXTERNAL USER WITH ONLY A PHONE FOR MFA' } else { 'PRIVILEGED EXTERNAL USER WITH A PHONE METHOD' }
-        $nextStep = if ($phoneOnly) { Get-TicketNextStep -Row $row } else { (Get-RetirementWording -Now $Now).ExternalPrivilegedNextStep }
+        $heading = if ($phoneOnly) { 'EXTERNAL USER WITH ONLY A PHONE FOR MFA' }
+            elseif ($privileged) { 'PRIVILEGED EXTERNAL USER WITH A PHONE METHOD' }
+            else { 'EXTERNAL USER IN SMS/VOICE POLICY SCOPE' }
+        $nextStep = if ($phoneOnly) { Get-TicketNextStep -Row $row }
+            elseif ($privileged) { (Get-RetirementWording -Now $Now).ExternalPrivilegedNextStep }
+            else { (Get-RetirementWording -Now $Now).ExternalOtherNextStep }
         $actions = if ($phoneOnly) {
             @"
 1. Contact the user, or their organization's administrator, about a replacement method.
@@ -3594,6 +3596,17 @@ function New-TicketExport {
    or, if their organization uses Microsoft Entra, trust MFA from their home tenant in
    cross-tenant access settings for that organization.
 3. Confirm the replacement works with a real sign-in before removing the phone.
+"@
+        }
+        elseif (-not $privileged) {
+            # High band: in scope and not phone-only, which can mean a surviving method or,
+            # for a user with no phone, nothing registered at all. The steps hold for both.
+            @"
+1. Leave them out of the passkey registration campaign; its lists already do.
+2. Confirm they hold Microsoft Authenticator or another surviving method in this tenant
+   (see All registered methods), or, if their organization uses Microsoft Entra, trust MFA
+   from their home tenant in cross-tenant access settings for that organization.
+3. Remove any phone method only once that is confirmed with a real sign-in.
 "@
         }
         else {
@@ -3691,7 +3704,7 @@ Do not remove the phone method first. That creates the lockout you are trying to
 
     foreach ($row in $individualHigh) {
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
-        if (& $isExternalPhoneOnly $row) {
+        if (Test-RowFlag (Get-PropertyValue $row 'ExternalUser')) {
             $tickets.Add((& $newExternalTicket $row))
             continue
         }
@@ -3742,6 +3755,11 @@ Actions
             # Not "each holds a method that survives" when an external user here does not.
             $lead = if ($blockedLine) { "$blockedLine`nSeparately, " } else { 'Of these, ' }
             $blockedLine = "$lead$($batchedExternal.Count) $(if ($batchedExternal.Count -eq 1) { 'is an external user' } else { 'are external users' }) whose only MFA method here is a phone. They cannot register a passkey in this tenant yet, so the campaign lists and the group-import file already leave them out; give them Microsoft Authenticator or another surviving method instead: $(($batchedExternal | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedExternal.Count -gt 10) { ', ...' })"
+        }
+        $batchedExternalOther = @($batchedHigh | Where-Object { -not (Test-RowFlag $_.BlockedAtRetirement) -and (Test-RowFlag (Get-PropertyValue $_ 'ExternalUser')) })
+        if ($batchedExternalOther.Count -gt 0) {
+            $otherLine = "Also in this count, $($batchedExternalOther.Count) $(if ($batchedExternalOther.Count -eq 1) { 'is an external user who is not phone-only' } else { 'are external users who are not phone-only' }). The campaign cannot reach them either; confirm each holds Microsoft Authenticator or another surviving method here, or trust MFA from their home tenant: $(($batchedExternalOther | Select-Object -First 10 | ForEach-Object { $_.UserPrincipalName }) -join ', ')$(if ($batchedExternalOther.Count -gt 10) { ', ...' })"
+            $blockedLine = if ($blockedLine) { "$blockedLine`n$otherLine" } else { $otherLine }
         }
         $campaignLine = if ($today -lt $autoEnable) {
             'rather than waiting for the Microsoft-managed default to fire on 2026-09-01.'
@@ -4728,6 +4746,8 @@ $rows = foreach ($user in $enabledUsers) {
     # A privileged external user who holds a surviving method is not stopped, but the
     # Critical instruction is a FIDO2 key or passkey, which they cannot register here.
     elseif ($isExternal -and $rowRisk -eq 'Critical') { (Get-RetirementWording -Now $assessmentStartUtc).ExternalPrivilegedNextStep }
+    # The High instruction is the passkey campaign, whose lists leave external users out.
+    elseif ($isExternal -and $rowRisk -eq 'High') { (Get-RetirementWording -Now $assessmentStartUtc).ExternalOtherNextStep }
     else {
         Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhoneMethod `
             -UserType $userType -PhoneMethodsRegistered $phoneMethodList `

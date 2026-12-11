@@ -164,6 +164,22 @@ Describe 'Sentences about the external group' {
         $script:AssessmentText | Should -Match "elseif \(\`$isExternal -and \`$rowRisk -eq 'Critical'\) \{ \(Get-RetirementWording -Now \`$assessmentStartUtc\)\.ExternalPrivilegedNextStep \}"
     }
 
+    It 'has external advice for everyone else in scope that keeps them out of the campaign, <When>' -ForEach @(
+        @{ When = 'before 1 July'; At = [datetime]::new(2026, 12, 11, 9, 0, 0, [System.DateTimeKind]::Local) }
+        @{ When = 'after 1 July'; At = [datetime]::new(2027, 8, 1, 9, 0, 0, [System.DateTimeKind]::Local) }
+    ) {
+        $step = (Get-RetirementWording -Now $At).ExternalOtherNextStep
+        $step | Should -Not -BeNullOrEmpty
+        $step | Should -Match 'passkeys-fido2#known-issues'
+        $step | Should -Match 'Leave them out of the passkey registration campaign'
+        $step | Should -Match 'trust MFA from their home tenant'
+        $step | Should -Not -Match 'Include in the passkey registration campaign|Direct the user to register a passkey'
+    }
+
+    It 'gives every other High-band external row that advice as its NextStep' {
+        $script:AssessmentText | Should -Match "elseif \(\`$isExternal -and \`$rowRisk -eq 'High'\) \{ \(Get-RetirementWording -Now \`$assessmentStartUtc\)\.ExternalOtherNextStep \}"
+    }
+
     It 'cites no planned quarter in the external ticket body' {
         $script:AssessmentText | Should -Not -Match 'plans passkey support for external users for Q'
         $script:AssessmentText | Should -Match 'known-issues page no longer lists external users'

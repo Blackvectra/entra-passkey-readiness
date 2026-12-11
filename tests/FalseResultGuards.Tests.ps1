@@ -635,6 +635,38 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             $t.DueDate | Should -Be '2027-07-01'
         }
 
+        It 'gives a High-band external user who is not phone-only the external advice, not the campaign' {
+            # The High ticket and NextStep say "include in the passkey registration campaign",
+            # but the campaign lists leave external users out and they cannot register one here.
+            $row = New-HighRow -Name 'Visitor' -Blocked $false
+            $row.UserType = 'Guest'
+            $row.NextStep = 'Include in the passkey registration campaign.'
+            $row | Add-Member -NotePropertyName RetirementDate -NotePropertyValue '2027-07-01'
+            $row | Add-Member -NotePropertyName ExternalUser -NotePropertyValue $true
+            $path = Join-Path $script:TicketDir 'external-high-surviving_Tickets.csv'
+            $null = New-TicketExport -Rows @($row) -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            $t = @(Import-Csv -LiteralPath $path)[0]
+            $t.Description | Should -Match 'EXTERNAL USER IN SMS/VOICE POLICY SCOPE'
+            $t.Description | Should -Not -Match 'ONLY A PHONE|USER AT RISK OF BEING STOPPED|PRIVILEGED'
+            $t.Description | Should -Not -Match 'Include in the passkey registration campaign|Direct the user to register a passkey'
+            $t.Description | Should -Match 'passkeys-fido2#known-issues'
+            ($t.Description -replace '\s+', ' ') | Should -Match 'Leave them out of the passkey registration campaign'
+            $t.Summary | Should -Match '^MFA method migration \(external user\)'
+            $t.Priority | Should -Be 'P2 - High'
+            $t.DueDate | Should -Be '2027-07-01'
+        }
+
+        It 'names external users who are not phone-only apart in a batched ticket' {
+            $outside = New-HighRow -Name 'Outside' -Blocked $false
+            $outside | Add-Member -NotePropertyName RetirementDate -NotePropertyValue '2027-07-01'
+            $outside | Add-Member -NotePropertyName ExternalUser -NotePropertyValue $true
+            $rows = @(New-HighRow -Name 'Filler' -Blocked $false; $outside)
+            $path = Join-Path $script:TicketDir 'external-surviving-batched_Tickets.csv'
+            $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 0 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            $bulk = @(Import-Csv -LiteralPath $path | Where-Object { -not $_.ContactEmail })[0]
+            $bulk.Description | Should -Match '1 is an external user who is not phone-only[^\n]*outside@'
+        }
+
         It 'leaves an internal privileged user on the privileged ticket' {
             $row = New-HighRow -Name 'Admin' -Blocked $false -Admin $true
             $row.Risk = 'Critical'
