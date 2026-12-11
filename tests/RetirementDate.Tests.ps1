@@ -226,7 +226,7 @@ Describe 'Each user gets the date Microsoft gives them' {
     It 'writes RetirementDate right after BlockedAtRetirement' {
         $index = [array]::IndexOf([string[]]$script:Columns, 'BlockedAtRetirement')
         $script:Columns[$index + 1] | Should -BeExactly 'RetirementDate'
-        $script:Columns.Count | Should -Be 20
+        $script:Columns.Count | Should -Be 21
     }
 
     It 'splits the blocked count by date over the candidate rows, and reports unknown as null' {

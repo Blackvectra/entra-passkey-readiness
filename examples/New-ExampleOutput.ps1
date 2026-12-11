@@ -228,16 +228,25 @@ $rows = foreach ($person in $directory) {
     $risk = Get-RiskAssessment -InPolicyScope ($person.Sms -or $person.Voice) `
         -HasPhoneMethodRegistered $hasPhone -IsPasswordlessCapable $person.Passwordless `
         -IsAdmin $person.IsAdmin -UserType $person.Type -PerUserMfaState $person.LegacyMfa
+    $isExternal = $person.ContainsKey('External') -and $person['External']
+    $onlyPhone = Test-OnlyPhoneBasedMfa -MethodsRegistered ([string[]]$person.Methods) `
+        -PhoneMethods $phoneMethods -SurvivingMfaMethods $survivingMfaMethods
+    # Mirrors the script: an external user whose only MFA is a phone is the separate
+    # external group, with its own reason and next step (no pattern exclusions here).
+    $externalPhoneOnly = $onlyPhone -and $isExternal
 
     [PSCustomObject][ordered]@{
         Risk                   = $risk[0]
-        Reason                 = $risk[1]
-        NextStep               = Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhone `
-            -UserType $person.Type -PhoneMethodsRegistered $phoneList -PerUserMfaState $person.LegacyMfa -Now ([datetime]'2026-08-17T09:14:22Z')
-        BlockedAtRetirement    = Test-OnlyPhoneBasedMfa -MethodsRegistered ([string[]]$person.Methods) `
-            -PhoneMethods $phoneMethods -SurvivingMfaMethods $survivingMfaMethods
-        RetirementDate         = Get-UserRetirementDate -IsExternal ($person.ContainsKey('External') -and $person['External']) `
+        Reason                 = if ($externalPhoneOnly) { "$($risk[1]) External user: a passkey cannot be registered for them in this tenant yet." } else { $risk[1] }
+        NextStep               = if ($externalPhoneOnly) { (Get-RetirementWording -Now ([datetime]'2026-08-17T09:14:22Z')).ExternalNextStep }
+                                 else {
+                                     Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhone `
+                                         -UserType $person.Type -PhoneMethodsRegistered $phoneList -PerUserMfaState $person.LegacyMfa -Now ([datetime]'2026-08-17T09:14:22Z')
+                                 }
+        BlockedAtRetirement    = $onlyPhone
+        RetirementDate         = Get-UserRetirementDate -IsExternal $isExternal `
             -IsActiveGlobalAdmin ($person.ContainsKey('GlobalAdmin') -and $person['GlobalAdmin']) -GlobalAdminComplete $true
+        ExternalUser           = $isExternal
         DisplayName            = $person.Name
         UserPrincipalName      = $person.Upn
         UserType               = $person.Type
@@ -320,10 +329,12 @@ $summary = [PSCustomObject][ordered]@{
     # Backfilled below, once the campaign list has actually been built, so the sample
     # cannot claim a count its own published CSV does not contain.
     CampaignCandidates         = 0
-    BlockedAtRetirement        = @($candidates | Where-Object BlockedAtRetirement).Count
-    BlockedAdminsAtRetirement  = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.IsAdmin }).Count
-    BlockedFromFeb1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.RetirementDate -eq '2027-02-01' }).Count
-    BlockedFromJul1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.RetirementDate -eq '2027-07-01' }).Count
+    # External users are counted apart, as ExternalPhoneOnly, exactly as the script does.
+    BlockedAtRetirement        = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser }).Count
+    BlockedAdminsAtRetirement  = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.IsAdmin }).Count
+    ExternalPhoneOnly          = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.ExternalUser }).Count
+    BlockedFromFeb1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.RetirementDate -eq '2027-02-01' }).Count
+    BlockedFromJul1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.RetirementDate -eq '2027-07-01' }).Count
     GlobalAdminDateComplete    = $true
     GlobalAdminDateGaps        = ''
     UsersDefaultingToPhonePrompt = @($rows | Where-Object {
@@ -418,7 +429,7 @@ $null = New-HtmlReport -Summary $summary -Rows $rows -Path $reportPath -Customer
 $estateRows = @(
     [PSCustomObject]@{ Customer = 'Contoso Manufacturing'; Status = 'Success'; AssessmentConfidence = 'Complete'
         PolicyMigrationState = 'migrationComplete'; BlockedAtRetirement = 14; BlockedAdminsAtRetirement = 2
-        BlockedFromFeb1 = 12; BlockedFromJul1 = 2
+        BlockedFromFeb1 = 12; BlockedFromJul1 = 2; ExternalPhoneOnly = 3
         Critical = 3; High = 41; MigrationCandidates = 96; EnabledUsersAssessed = 420; Error = ''
         AssessmentTimeUtc = '2026-08-18T08:12:00.0000000Z' }
     [PSCustomObject]@{ Customer = 'Fabrikam Legal'; Status = 'Success'; AssessmentConfidence = 'LowerBound'

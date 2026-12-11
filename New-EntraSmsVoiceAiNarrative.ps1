@@ -103,7 +103,7 @@ begin {
         'LegacyPerUserMfaInForce', 'LegacyPerUserMfaUnreadable',
         'MigrationCandidates', 'Critical', 'High', 'Moderate', 'Low', 'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'BlockedAtRetirement', 'BlockedAdminsAtRetirement',
-        'BlockedFromJul1', 'UsersInPasskeyScope', 'UsersInAuthenticatorScope',
+        'BlockedFromJul1', 'ExternalPhoneOnly', 'UsersInPasskeyScope', 'UsersInAuthenticatorScope',
         'BlockedOutsidePasskeyScope', 'BlockedOutsideAuthenticatorScope', 'BlockedWithNoDestination',
         'UsersDefaultingToPhonePrompt', 'UsersExcludedByPattern', 'UsersMissingFromReport',
         'StaleAccountsInActionList', 'NeverSignedInInActionList',
@@ -464,6 +464,16 @@ begin {
             param($v) "BlockedWithNoDestination $($v.BlockedWithNoDestination) and BlockedAdminsAtRetirement $($v.BlockedAdminsAtRetirement) should not exceed BlockedAtRetirement $($v.BlockedAtRetirement), which should not exceed MigrationCandidates $($v.MigrationCandidates)."
         }
 
+        # External users with only a phone are counted apart from BlockedAtRetirement, over the
+        # same migration candidates, so the two together still fit inside them. A separate check
+        # rather than a fifth field on 'Blocked', so a summary from a build that predates
+        # ExternalPhoneOnly keeps its 'Blocked' check instead of turning it to 'not checked'.
+        & $add 'BlockedWithExternal' @('BlockedAtRetirement', 'ExternalPhoneOnly', 'MigrationCandidates') {
+            param($v) $v.BlockedAtRetirement + $v.ExternalPhoneOnly -le $v.MigrationCandidates
+        } {
+            param($v) "BlockedAtRetirement $($v.BlockedAtRetirement) + ExternalPhoneOnly $($v.ExternalPhoneOnly) should not exceed MigrationCandidates $($v.MigrationCandidates)."
+        }
+
         # A part of BlockedAtRetirement, so never more than it. Null when the assessment could
         # not tell who is an active Global Administrator, and the check then reads not checked.
         & $add 'BlockedLater' @('BlockedFromJul1', 'BlockedAtRetirement') {
@@ -570,9 +580,16 @@ The reader is a business owner, not an engineer. Write plainly, in US English.
 The data is a JSON object of aggregate counts from one tenant. Field meanings:
 - BlockedAtRetirement: users whose only MFA method is a phone. From the retirement date they
   meet a passkey registration prompt they cannot skip, and cannot get in until they complete it. The number to drive to zero.
-- BlockedFromJul1: the part of BlockedAtRetirement who are active Global Administrators or
-  external users. Microsoft gives them until 1 July 2027 instead of 1 February 2027. Null means
-  the assessment could not tell; then say every blocked user should be treated as due on 1 February.
+- BlockedFromJul1: the part of BlockedAtRetirement who are active Global Administrators.
+  Microsoft gives them until 1 July 2027 instead of 1 February 2027. Null means the assessment
+  could not tell; then say every blocked user should be treated as due on 1 February.
+- ExternalPhoneOnly: external (guest or B2B) users whose only MFA method here is a phone. They are
+  NOT in BlockedAtRetirement; report them as a separate group. Microsoft gives them until 1 July
+  2027, and they cannot register a passkey in this tenant yet (Microsoft plans it for early 2027).
+  Never tell the client to have them register a passkey. The advice is: have them register
+  Microsoft Authenticator or another method that survives, in this tenant, or trust MFA from
+  their home organization in cross-tenant access settings if it uses Microsoft Entra. Do not say
+  what Microsoft's sign-in prompt does for them; Microsoft does not document it.
 - BlockedWithNoDestination: of those, users outside the scope of every method that survives. No
   campaign moves them until a policy changes. Always first if above zero.
 - UsersWithPasskey / UsersWithoutPasskey: registered passkeys over every enabled user.

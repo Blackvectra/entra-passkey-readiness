@@ -399,8 +399,9 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `Critical` / `High` / `Moderate` / `Low` | Risk-band counts. Together they equal `MigrationCandidates`. |
 | `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** The column the estate is ranked on. |
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
-| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by the date that applies: 2027-07-01 for active Global Administrators and external users, 2027-02-01 for everyone else. Blank when that tenant's Global Administrator read was incomplete. See [Two retirement dates](#two-retirement-dates). |
+| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by the date that applies: 2027-07-01 for active Global Administrators, 2027-02-01 for everyone else. Blank when that tenant's Global Administrator read was incomplete. See [Two retirement dates](#two-retirement-dates). |
 | `GlobalAdminDateComplete` | Whether the split above could be determined |
+| `ExternalPhoneOnly` | External users whose only MFA method is a phone. Not in `BlockedAtRetirement`: they cannot register a passkey in the tenant yet. Shown beside the stranded count in the estate report. See [External users are a separate group](#external-users-are-a-separate-group). |
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
 | `NoPasskeyNonprivileged` | Rows in that tenant's `_NoPasskey_Nonprivileged.csv`: known, enabled, in-scope nonprivileged users without a registered passkey. The wider rollout figure. Not everyone without a passkey: privileged users, users missing from the registration report and pattern-excluded users are outside it. |
@@ -772,9 +773,10 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `PasswordlessCapableInScope` | In-scope users who already have a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption across every enabled user, not just migration candidates. With `UsersMissingFromReport` they sum to `EnabledUsersAssessed`. See [Who has a passkey](#who-has-a-passkey). |
 | `CampaignCandidates` | Rows in `_SmsVoiceUsers_NoPasskey.csv`: a phone method registered, no passkey, not excluded. Always equal to the row count of the file `CampaignCandidateListPath` names. See [The no-passkey exports](#the-no-passkey-exports). |
-| `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** A phone is their only method that satisfies MFA. The number to drive to zero. |
+| `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** A phone is their only method that satisfies MFA. The number to drive to zero. External users are not in it; they are `ExternalPhoneOnly`. |
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
-| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by date. They sum to it. Both `null`, not 0, when the Global Administrator read was incomplete. |
+| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by date: 2027-07-01 is active Global Administrators. They sum to it. Both `null`, not 0, when the Global Administrator read was incomplete. |
+| `ExternalPhoneOnly` | External users whose only MFA method is a phone, counted over the same migration candidates as `BlockedAtRetirement` and never in it. Does not depend on the Global Administrator read. See [External users are a separate group](#external-users-are-a-separate-group). |
 | `GlobalAdminDateComplete` / `GlobalAdminDateGaps` | Whether active Global Administrators could be determined, and if not, which read failed |
 | `UnrecognizedMethods` | Any registered method name this tool does not classify. Treated as not surviving, so affected users read as more exposed. |
 | `StaleAccountsInActionList` / `NeverSignedInInActionList` | How much of the work queue is probably not a person. Check these against your leaver process before anybody starts chasing names. |
@@ -790,6 +792,7 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `NextStep` | string | What to do about this user, specific to what they have registered. Same wording as the HTML report and the ticket queue, so the three cannot disagree. Every sequence registers the surviving method before removing the phone method. |
 | `BlockedAtRetirement` | bool | **The stopped-at-sign-in flag.** A phone method is registered and nothing else the user holds both survives the retirement and satisfies MFA. These are the accounts stopped at sign-in on their `RetirementDate`. See [Who actually gets stopped](#who-actually-gets-stopped). |
 | `RetirementDate` | date | The date Microsoft's blocking prompt applies to this user: `2027-07-01` for an active Global Administrator or an external user, `2027-02-01` for everyone else. On every row, so a sort by it is a work order. See [Two retirement dates](#two-retirement-dates). |
+| `ExternalUser` | bool | The user's credentials are homed outside this tenant (a `federated` identity or any `externalUserState`), whatever `userType` says. A row with `BlockedAtRetirement` and `ExternalUser` both true is in the summary's `ExternalPhoneOnly`, not `BlockedAtRetirement`. See [External users are a separate group](#external-users-are-a-separate-group). |
 | `DisplayName` | string | Directory display name. |
 | `UserPrincipalName` | string | UPN. |
 | `UserType` | string | `Member` or `Guest`. |
@@ -1024,6 +1027,14 @@ The same [FAQ](https://learn.microsoft.com/entra/identity/authentication/concept
 - **Active Global Administrator** means the role is in force when the assessment runs: a standing assignment, direct or through a role-assignable group, or a PIM activation running at that moment (`/roleManagement/directory/roleAssignmentScheduleInstances`, under the `RoleManagement.Read.Directory` already requested). A Global Administrator who activates only now and then is on 2027-02-01 on a run made between activations. That is the earlier date, so the safe one.
 - **External** is decided by how the user signs in, not by `userType`, because Microsoft [states the two are independent](https://learn.microsoft.com/entra/external-id/user-properties): a user with a `federated` sign-in identity (another Entra organization, a Microsoft account, Google, email one-time passcode, a SAML provider), or with any `externalUserState`, which also catches an invitation not yet redeemed. A B2B member is external; an internal guest is not.
 - **When the Global Administrator read fails**, every internal user is shown on 2027-02-01 and both split counts are `null`. A deadline shown too early costs a technician time; one shown too late costs a user their sign-in.
+
+### External users are a separate group
+
+An external user whose only MFA method is a phone is not counted in `BlockedAtRetirement`. That number's fix is a passkey, and passkey registration [isn't supported for external users in the resource tenant](https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues); Microsoft's [FAQ](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq) plans passkey support for B2B guests and members for Q1 2027. They are counted as `ExternalPhoneOnly` instead, over the same candidates, and their row still reads `BlockedAtRetirement` true with `ExternalUser` true, so the CSV carries both facts.
+
+The advice for them is a different method, before 2027-07-01: Microsoft Authenticator or another surviving method registered in this tenant, or, if their home organization uses Microsoft Entra, [trusting MFA from their home tenant](https://learn.microsoft.com/entra/external-id/cross-tenant-access-settings-b2b-collaboration#to-change-inbound-trust-settings-for-mfa-and-device-claims) in cross-tenant access settings. The console, HTML report, action list and tickets (heading *EXTERNAL USER WITH ONLY A PHONE FOR MFA*, due 2027-07-01) name them apart. Microsoft does not document what its blocking prompt does for an external user who cannot register a passkey, and the tool does not guess.
+
+External users stay on `_NoPasskey_Nonprivileged.csv`, `_SmsVoiceUsers_NoPasskey.csv` and `_CampaignGroup_Import.csv` although they cannot register a passkey in the tenant yet; leave them out of the campaign group by hand, or with `-ExcludeUpnPattern`.
 
 The two populations cut across each other. From the sample data:
 

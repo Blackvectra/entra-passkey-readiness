@@ -78,6 +78,7 @@ BeforeAll {
             BlockedAtRetirement              = 27
             BlockedAdminsAtRetirement        = 2
             BlockedFromJul1                  = 3
+            ExternalPhoneOnly                = 2
             PasskeyPolicyState               = 'enabled'
             AuthenticatorPolicyState         = 'enabled'
             UsersInPasskeyScope              = 198
@@ -362,6 +363,17 @@ Describe 'New-NarrativeRequestBody' {
         $script:Body.system | Should -Match 'technician'
     }
 
+    It 'defines the external group apart from the stopped headline, with advice that is not a passkey' {
+        # External users cannot register a passkey in the resource tenant yet, so a draft that
+        # folds them into BlockedAtRetirement, or tells the client to give them a passkey,
+        # sends the client after a fix that does not exist.
+        $script:Body.system | Should -Match 'ExternalPhoneOnly'
+        $script:Body.system | Should -Match 'NOT in BlockedAtRetirement'
+        $script:Body.system | Should -Match 'Never tell the client to have them register a passkey'
+        $script:Body.system | Should -Match 'cross-tenant access settings'
+        $script:Body.system | Should -Not -Match 'Global Administrators or\s+external users'
+    }
+
     It 'sends the data check results in the user turn' {
         $script:Body.messages[0].content | Should -Match '"DataChecks"'
     }
@@ -435,6 +447,17 @@ Describe 'Get-NarrativeDataCheck' {
     It 'passes a policy scope larger than the candidates by no more than the pattern exclusions' {
         (Get-CheckFor @{ InSmsPolicyScope = 153; InVoicePolicyScope = 153; MigrationCandidates = 150; UsersExcludedByPattern = 3 } 'PolicyScope').Result |
             Should -Be 'passed'
+    }
+
+    It 'carries the external phone-only count and fails when it and the stopped count exceed the candidates' {
+        $script:AllowedFields | Should -Contain 'ExternalPhoneOnly'
+        (Get-CheckFor @{ BlockedAtRetirement = 27; ExternalPhoneOnly = 124 } 'BlockedWithExternal').Result | Should -Be 'failed'
+        (Get-CheckFor @{ BlockedAtRetirement = 27; ExternalPhoneOnly = 123 } 'BlockedWithExternal').Result | Should -Be 'passed'
+    }
+
+    It 'reports the external check as not checked for a summary that predates the field, and keeps the blocked check' {
+        (Get-CheckFor @{ ExternalPhoneOnly = $null } 'BlockedWithExternal').Result | Should -Be 'not checked'
+        (Get-CheckFor @{ ExternalPhoneOnly = $null } 'Blocked').Result | Should -Be 'passed'
     }
 
     It 'fails when more people are blocked than are candidates' {

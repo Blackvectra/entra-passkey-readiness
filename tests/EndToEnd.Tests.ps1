@@ -320,8 +320,10 @@ function Invoke-MgGraphRequest {
                                methodsRegistered=@('mobilePhone','microsoftAuthenticatorPush'); systemPreferredAuthenticationMethods=@('push')
                                isSystemPreferredAuthenticationMethodEnabled=$true
                                lastUpdatedDateTime='2026-08-17T03:12:44Z' }
+            # Ingrid is external and holds only a phone: the separate external group, not in
+            # BlockedAtRetirement, because she cannot register a passkey here yet.
             [PSCustomObject]@{ id='u-pimgroup'; isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
-                               methodsRegistered=@('mobilePhone','microsoftAuthenticatorPush'); systemPreferredAuthenticationMethods=@('push')
+                               methodsRegistered=@('mobilePhone'); systemPreferredAuthenticationMethods=@('sms')
                                isSystemPreferredAuthenticationMethodEnabled=$true
                                lastUpdatedDateTime='2026-08-17T03:12:44Z' }
             [PSCustomObject]@{ id='u-svc';    isAdmin=$false; isMfaCapable=$true; isMfaRegistered=$true; isPasswordlessCapable=$false
@@ -404,10 +406,10 @@ Describe 'A default run against a stubbed tenant' {
         (Join-Path $script:OutDir 'assessment.html') | Should -Not -Exist
     }
 
-    It 'writes the trimmed twenty-column schema' {
+    It 'writes the trimmed twenty-one-column schema' {
         $columns = @(Import-Csv -LiteralPath $script:CsvPath)[0].PSObject.Properties.Name
         $columns | Should -Be @(
-            'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'DisplayName', 'UserPrincipalName',
+            'Risk', 'Reason', 'NextStep', 'BlockedAtRetirement', 'RetirementDate', 'ExternalUser', 'DisplayName', 'UserPrincipalName',
             'UserType', 'IsAdmin', 'InSmsPolicyScope', 'InVoicePolicyScope', 'PerUserMfaState',
             'DaysSinceLastSignIn', 'PhoneMethodsRegistered', 'AllMethodsRegistered', 'PasskeyMethods',
             'PrivilegeSource', 'PreferredMethod', 'IsPasswordlessCapable', 'UserId'
@@ -881,8 +883,32 @@ Describe 'A default run against a stubbed tenant' {
         $script:Summary.BlockedFromFeb1 | Should -Be 1
         $script:Summary.BlockedFromJul1 | Should -Be 2
         ($script:Summary.BlockedFromFeb1 + $script:Summary.BlockedFromJul1) | Should -Be $script:Summary.BlockedAtRetirement
-        $script:StdOut | Should -Match '2 user\(s\) are active Global Administrators or external users'
+        $script:StdOut | Should -Match '2 user\(s\) are active Global Administrators, so Microsoft gives them until 2027-07-01'
         $script:StdOut | Should -Match '2027-07-01  Later date for active Global Administrators and external users'
+    }
+
+    It 'reports an external user with only a phone as a separate group, outside the stopped count' {
+        # Ingrid is a B2B member (userType Member, federated identity) holding only a phone.
+        # Her row keeps BlockedAtRetirement True -- a phone is her only MFA -- and ExternalUser
+        # tells her apart; the summary counts her in ExternalPhoneOnly, not BlockedAtRetirement.
+        $rows = @(Import-Csv -LiteralPath $script:CsvPath)
+        $ingrid = $rows | Where-Object UserPrincipalName -eq 'ingrid@fabrikam-example.com'
+        $ingrid.ExternalUser | Should -Be 'True'
+        $ingrid.BlockedAtRetirement | Should -Be 'True'
+        $ingrid.RetirementDate | Should -BeExactly '2027-07-01'
+        $ingrid.NextStep | Should -Match '^External user: a passkey cannot be registered in this tenant yet'
+        $ingrid.Reason | Should -Match 'External user: a passkey cannot be registered for them in this tenant yet'
+        ($rows | Where-Object UserPrincipalName -eq 'marcus@fabrikam-example.com').ExternalUser | Should -Be 'False'
+
+        $script:Summary.ExternalPhoneOnly | Should -Be 1
+        # The population identity: every candidate row flagged BlockedAtRetirement is in
+        # exactly one of the two counts.
+        $flagged = @($rows | Where-Object { $_.BlockedAtRetirement -eq 'True' -and $_.Risk -ne 'Excluded' }).Count
+        ($script:Summary.BlockedAtRetirement + $script:Summary.ExternalPhoneOnly) | Should -Be $flagged
+        ($script:Summary.BlockedFromFeb1 + $script:Summary.BlockedFromJul1) | Should -Be $script:Summary.BlockedAtRetirement
+
+        $script:StdOut | Should -Match '1 user\(s\) are external users whose only MFA method here is a phone'
+        $script:StdOut | Should -Not -Match 'locked out'
     }
 
     It 'reports whether the users being told to move can actually move' {

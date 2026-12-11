@@ -794,12 +794,17 @@ end {
             BlockedAtRetirement        = & $get 'BlockedAtRetirement'
             BlockedAdminsAtRetirement  = & $get 'BlockedAdminsAtRetirement'
             # BlockedAtRetirement split by the date Microsoft gives each user: 2027-07-01
-            # for active Global Administrators and external users, 2027-02-01 for everyone
-            # else. Blank when the tenant's Global Administrator read was incomplete, or the
+            # for active Global Administrators, 2027-02-01 for everyone else. External users
+            # are not in either: they are ExternalPhoneOnly below. Blank when the tenant's Global Administrator read was incomplete, or the
             # tenant was assessed by a build that predates the split -- unknown, not zero.
             BlockedFromFeb1            = & $get 'BlockedFromFeb1'
             BlockedFromJul1            = & $get 'BlockedFromJul1'
             GlobalAdminDateComplete    = & $get 'GlobalAdminDateComplete'
+            # External users whose only MFA is a phone. Reported apart from
+            # BlockedAtRetirement because they cannot register a passkey in the tenant yet,
+            # so the passkey campaign that clears the headline does not clear them. Blank
+            # for a tenant assessed by a build that predates the split.
+            ExternalPhoneOnly          = & $get 'ExternalPhoneOnly'
             PasswordlessCapableInScope = & $get 'PasswordlessCapableInScope'
             # Passkey adoption per tenant. Counted over every enabled user by the
             # assessment, not over its migration candidates, so the column compares
@@ -1135,7 +1140,7 @@ end {
         'PolicyMigrationState', 'SmsPolicyState', 'VoicePolicyState', 'EnabledUsersAssessed',
         'MigrationCandidates', 'Critical', 'High', 'Moderate', 'Low', 'BlockedAtRetirement',
         'BlockedAdminsAtRetirement', 'BlockedFromFeb1', 'BlockedFromJul1', 'GlobalAdminDateComplete',
-        'PasswordlessCapableInScope',
+        'ExternalPhoneOnly', 'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'NoPasskeyNonprivileged',
         'CampaignCandidates', 'NoPasskeyPrivilegedOmitted', 'CampaignPrivilegedOmitted',
         'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted',

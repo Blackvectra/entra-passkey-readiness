@@ -536,6 +536,71 @@ Describe 'Tickets put the stranded ahead of the merely unmigrated' {
             @(Import-Csv -LiteralPath $path)[0].DueDate | Should -Be '2027-02-01'
         }
     }
+
+    Context 'an external user with only a phone gets their own ticket' {
+        # External users cannot register a passkey in the resource tenant yet (Learn, passkey
+        # known issues), so the passkey ticket would send a technician after a fix that does
+        # not exist. Their ticket names the group, gives the surviving-method advice, and
+        # works to 2027-07-01.
+        BeforeAll {
+            function New-ExternalRow {
+                param([string]$Name)
+                $row = New-HighRow -Name $Name -Blocked $true
+                $row.UserType = 'Guest'
+                $row | Add-Member -NotePropertyName RetirementDate -NotePropertyValue '2027-07-01'
+                $row | Add-Member -NotePropertyName ExternalUser -NotePropertyValue $true
+                $row
+            }
+            function Get-ExternalTicketAt {
+                param([datetime]$At, [string]$Name)
+                $path = Join-Path $script:TicketDir "${Name}_Tickets.csv"
+                $null = New-TicketExport -Rows @(New-ExternalRow -Name 'Ext') -Path $path -Customer 'Fabrikam' -MaxIndividual 5 -History @{} -SkipAclHardening -Now $At
+                @(Import-Csv -LiteralPath $path)[0]
+            }
+        }
+
+        It 'has its own heading and summary, and never asks for a passkey' {
+            $t = Get-ExternalTicketAt -At $script:BeforeCutoff -Name 'external-before'
+            $t.Description | Should -Match 'EXTERNAL USER WITH ONLY A PHONE FOR MFA'
+            $t.Description | Should -Not -Match 'USER AT RISK OF BEING STOPPED'
+            $t.Summary | Should -Match '^MFA method migration \(external user\)'
+            ($t.Description -replace '\s+', ' ') | Should -Match 'Microsoft Authenticator or another surviving method in this tenant'
+            ($t.Description -replace '\s+', ' ') | Should -Match 'trust MFA from their home tenant in cross-tenant access settings'
+            $t.Description | Should -Not -Match 'Direct the user to register a passkey'
+            $t.Description | Should -Not -Match 'locked out'
+            $t.Priority | Should -Be 'P2 - High'
+        }
+
+        It 'is due on 2027-07-01 before then, and on the day raised once it has passed' {
+            # Not the 2026-09-01 nudge: it asks for a passkey, which they cannot register here.
+            (Get-ExternalTicketAt -At $script:BeforeNudge -Name 'external-before-nudge').DueDate | Should -Be '2027-07-01'
+            (Get-ExternalTicketAt -At $script:AfterCutoff -Name 'external-between').DueDate | Should -Be '2027-07-01'
+            (Get-ExternalTicketAt -At ([datetime]::new(2027, 8, 2, 9, 0, 0, [System.DateTimeKind]::Local)) -Name 'external-after').DueDate | Should -Be '2027-08-02'
+        }
+
+        It 'names external users apart from the stranded in a batched ticket' {
+            $rows = @(
+                New-HighRow -Name 'Filler' -Blocked $false
+                New-HighRow -Name 'Inside' -Blocked $true
+                New-ExternalRow -Name 'Outside'
+            )
+            $path = Join-Path $script:TicketDir 'external-batched_Tickets.csv'
+            $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 0 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            $bulk = @(Import-Csv -LiteralPath $path | Where-Object { -not $_.ContactEmail })[0]
+            $bulk.Description | Should -Match 'Of these, 1 hold a phone as their ONLY method that satisfies MFA[^\n]*inside@'
+            $bulk.Description | Should -Not -Match 'Work those first:[^\n]*outside@'
+            $bulk.Description | Should -Match 'Separately, 1 is an external user[^\n]*outside@'
+        }
+
+        It 'does not say everyone holds a surviving method when the only stranded are external' {
+            $rows = @(New-HighRow -Name 'Filler' -Blocked $false; New-ExternalRow -Name 'Outside')
+            $path = Join-Path $script:TicketDir 'external-only-batched_Tickets.csv'
+            $null = New-TicketExport -Rows $rows -Path $path -Customer 'Fabrikam' -MaxIndividual 0 -History @{} -SkipAclHardening -Now $script:BeforeCutoff
+            $bulk = @(Import-Csv -LiteralPath $path | Where-Object { -not $_.ContactEmail })[0]
+            $bulk.Description | Should -Not -Match 'each holds a method that survives'
+            $bulk.Description | Should -Match 'Of these, 1 is an external user'
+        }
+    }
 }
 
 Describe 'The work queue and the headline number are the same people' {
@@ -578,6 +643,36 @@ Describe 'The work queue and the headline number are the same people' {
             PhoneMethodsRegistered = 'mobilePhone'; AllMethodsRegistered = 'mobilePhone; passKeyDeviceBound'
         }
         @(New-ActionList -Rows @($row)).Count | Should -Be 0
+    }
+
+    It 'tells an external user with only a phone apart, with a fix that is not a passkey, on their own date' {
+        # Imported CSV strings, as a re-run from an export would pass them.
+        $row = [PSCustomObject]@{
+            Risk = 'High'; BlockedAtRetirement = 'True'; IsAdmin = 'False'; DisplayName = 'Partner'
+            UserPrincipalName = 'partner_contoso-example.com#EXT#@fabrikam-example.com'; UserType = 'Guest'; PerUserMfaState = 'disabled'
+            DaysSinceLastSignIn = '2'; InSmsPolicyScope = 'True'; InVoicePolicyScope = 'False'
+            PhoneMethodsRegistered = 'mobilePhone'; AllMethodsRegistered = 'mobilePhone'
+            RetirementDate = '2027-07-01'; ExternalUser = 'True'
+        }
+        $entry = @(New-ActionList -Rows @($row))[0]
+        $entry.Priority | Should -Be '1 - Lockout'
+        $entry.Problem | Should -Match '^External user'
+        $entry.Problem | Should -Match 'after 2027-07-01'
+        $entry.DoThis | Should -Match 'Microsoft Authenticator or another surviving method'
+        $entry.DoThis | Should -Not -Match 'passkey'
+    }
+
+    It 'gives an internal user the date on their row, not a fixed 2027-02-01' {
+        $row = [PSCustomObject]@{
+            Risk = 'Critical'; BlockedAtRetirement = 'True'; IsAdmin = 'True'; DisplayName = 'Root'
+            UserPrincipalName = 'root@fabrikam-example.com'; UserType = 'Member'; PerUserMfaState = 'disabled'
+            DaysSinceLastSignIn = '2'; InSmsPolicyScope = 'True'; InVoicePolicyScope = 'False'
+            PhoneMethodsRegistered = 'mobilePhone'; AllMethodsRegistered = 'mobilePhone'
+            RetirementDate = '2027-07-01'; ExternalUser = 'False'
+        }
+        $entry = @(New-ActionList -Rows @($row))[0]
+        $entry.Problem | Should -Match '2027-07-01'
+        $entry.Problem | Should -Not -Match 'External'
     }
 }
 

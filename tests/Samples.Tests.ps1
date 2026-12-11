@@ -70,9 +70,11 @@ Describe 'Example-MigrationImpact.csv' {
         # is the other: who holds a passkey is the rollout's own question, and neither the
         # risk bands nor IsPasswordlessCapable answers it without over-counting.
         # RetirementDate is the third: Microsoft gives active Global Administrators and
-        # external users a later date, and a sort by it is the work order.
+        # external users a later date, and a sort by it is the work order. ExternalUser is
+        # the fourth: an external user with only a phone cannot register a passkey here yet,
+        # and without the column an imported CSV cannot tell them from the stranded.
         $columns = $script:Assessment[0].PSObject.Properties.Name
-        $columns.Count | Should -BeLessOrEqual 20
+        $columns.Count | Should -BeLessOrEqual 21
         $columns | Should -Not -Contain 'IsMfaCapable'
         $columns | Should -Not -Contain 'RegistrationReportLastUpdatedUtc'
     }
