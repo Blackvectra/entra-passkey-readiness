@@ -20,6 +20,14 @@ _Avoid_: Profile (on its own), config, customer profile, connection
 One run that assesses several Tenants in turn and writes a single summary across them.
 _Avoid_: Batch, bulk run
 
+**Operator**:
+A person who runs Assessments on a Customer's behalf: an MSP or NextLayerSec technician. An Operator can see every Customer they serve.
+_Avoid_: Admin, technician (in writing), user
+
+**Customer Viewer**:
+A person on a Customer's own staff who can see the results for that Customer's Tenants and nothing else, and cannot start an Assessment.
+_Avoid_: Client, client user, customer admin, user
+
 **Assessment**:
 One read-only run against one **Tenant**, recorded as a per-user export and a summary at the time it ran. A **Sweep** produces one Assessment per Tenant.
 _Avoid_: Scan, audit, report (when you mean the run)
