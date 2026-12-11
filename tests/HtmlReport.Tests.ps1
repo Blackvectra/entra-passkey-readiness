@@ -434,6 +434,34 @@ Describe 'Sentences about the retirement change tense once it has passed' {
         }
     }
 
+    It 'says <When> the date that users are stopped at sign-in, never locked out' -ForEach @(
+        @{ When = 'before'; At = [datetime]::new(2026, 12, 10, 9, 0, 0, [System.DateTimeKind]::Local) }
+        @{ When = 'after'; At = [datetime]::new(2027, 3, 1, 9, 0, 0, [System.DateTimeKind]::Local) }
+    ) {
+        # Microsoft's retirement FAQ: "Are customers going to get locked out of their accounts
+        # on the retirement date? No." They meet a registration prompt they cannot skip.
+        # StrengthLine is the one exception and is meant: a Conditional Access policy whose
+        # authentication strength holds only retiring methods cannot be satisfied at all.
+        $wording = Get-RetirementWording -Now $At
+        foreach ($property in $wording.PSObject.Properties | Where-Object Name -notin 'Passed', 'StrengthLine') {
+            $property.Value | Should -Not -Match 'lock(ed|s)? ?out|lockout|lose(s)? their sign-in' -Because "$($property.Name) describes the retirement"
+        }
+    }
+
+    It 'names both conditions for keeping SMS and voice in the timeline tile, <When> the date' -ForEach @(
+        @{ When = 'before'; At = [datetime]::new(2026, 12, 10, 9, 0, 0, [System.DateTimeKind]::Local) }
+        @{ When = 'after'; At = [datetime]::new(2027, 3, 1, 9, 0, 0, [System.DateTimeKind]::Local) }
+    ) {
+        # The same FAQ: the prompt is avoided only if a telephony provider is configured and
+        # the users are migrated to it before the date. The tile once named configuration alone
+        # as "the deadline", which no Learn page says.
+        $tile = (Get-RetirementWording -Now $At).RetirementTile
+        $tile | Should -Match 'telephony provider'
+        $tile | Should -Match '\busers\b'
+        $tile | Should -Match '\bmoved\b'
+        $tile | Should -Not -Match 'deadline'
+    }
+
     It 'reads a UTC instant on the operator''s calendar' {
         # 23:30 UTC on 31 January is already 1 February east of UTC.
         $instant = [datetime]::new(2027, 1, 31, 23, 30, 0, [System.DateTimeKind]::Utc)

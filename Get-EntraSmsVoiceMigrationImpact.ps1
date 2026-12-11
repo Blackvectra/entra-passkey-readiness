@@ -1922,6 +1922,15 @@ function Get-RetirementWording {
     # longer satisfy MFA and meets a mandatory registration prompt
     # (docs/Microsoft-Migration-Background.md). A tenant running its own telephony provider
     # still delivers SMS and voice, so nothing here says the phone stopped working outright.
+    #
+    # "Stopped at sign-in", never "locked out": Microsoft's FAQ answers "Are customers going
+    # to get locked out of their accounts on the retirement date?" with "No" -- the user
+    # meets a passkey registration prompt they cannot skip and gets in by completing it
+    # (https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq).
+    # A client who has read that page will read "locked out" as an overstatement. The same
+    # page is the source for the retirement tile: a tenant avoids the prompt only if a
+    # telephony provider is configured AND its users are migrated before the date, so the
+    # tile names both rather than calling configuration alone a deadline.
     param(
         # The run's time. A UTC instant is read on the operator's calendar, as the output
         # file is dated.
@@ -1941,32 +1950,32 @@ function Get-RetirementWording {
             StrengthLine      = 'Any CA policy using these has locked its users out since 2027-02-01.'
             TimelineLine      = '2027-02-01  SMS and voice retired - in effect. No opt-out.'
             SummaryStopped    = 'These accounts have been stopped since 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in.'
-            SummaryUrgency    = 'Driving this number to zero is no longer prevention but recovery: each of these users is locked out until the registration is done.'
-            SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in by the retirement that took effect on 1 February 2027. The population below still needs migrating, but nobody is locked out by it.'
+            SummaryUrgency    = 'Driving this number to zero is no longer prevention but recovery: each of these users is held at a registration prompt they cannot skip until they complete it.'
+            SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in by the retirement that took effect on 1 February 2027. The population below still needs migrating.'
             StoppedHeading    = 'Stopped at sign-in since 1 February 2027'
-            DefaultPromptNote = 'not locked out, but unless this tenant runs its own telephony provider that default prompt stopped arriving on 2027-02-01; have them change it'
+            DefaultPromptNote = 'not stopped at sign-in, but unless this tenant runs its own telephony provider that default prompt stopped arriving on 2027-02-01; have them change it'
             HeadlineStopped   = 'Since the retirement, at their next sign-in they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero.'
-            HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in by the retirement. The migration below still needs doing, but nobody is locked out by it.'
-            RetirementTile    = 'Microsoft-provided SMS and voice delivery was retired. No opt-out. It was also the deadline to have a customer-managed telecom provider configured.'
+            HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in by the retirement. The migration below still needs doing.'
+            RetirementTile    = 'Microsoft-provided SMS and voice delivery was retired. No opt-out. Only a tenant that had configured a telephony provider, and moved its users to it, kept SMS and voice.'
         }
     }
 
     return [PSCustomObject]@{
         Passed            = $false
-        BlockedLine       = 'lose their sign-in on 2027-02-01. A phone is their only method that satisfies MFA.'
-        NobodyBlockedLine = 'Nobody loses their sign-in on 2027-02-01: no user holds a phone as their only method that satisfies MFA.'
-        DefaultPromptLine = 'Have them set a different default in Security Info before 2027-02-01, or expect a confused support call that day instead of a lockout.'
+        BlockedLine       = 'are stopped at sign-in from 2027-02-01 until they register a passkey. A phone is their only method that satisfies MFA.'
+        NobodyBlockedLine = 'Nobody is stopped at sign-in on 2027-02-01: no user holds a phone as their only method that satisfies MFA.'
+        DefaultPromptLine = 'Have them set a different default in Security Info before 2027-02-01, or expect a confused support call that day.'
         SsprLine          = 'The retirement covers SSPR too: a user whose only reset method is a phone loses self-service reset on 2027-02-01.'
         StrengthLine      = 'Any CA policy using these locks its users out on 2027-02-01.'
         TimelineLine      = '2027-02-01  SMS and voice retired. No opt-out.'
         SummaryStopped    = 'These are the accounts that stop working on 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in.'
         SummaryUrgency    = 'Driving this number to zero before the date is the whole job; the other counts describe how much campaign work stands between here and that.'
-        SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in on 1 February 2027. The population below still needs migrating, but the immediate lockout risk is clear.'
+        SummaryNobody     = 'No user holds a phone number as their only method that satisfies MFA, so on current data nobody is stopped at sign-in on 1 February 2027. The population below still needs migrating, but nobody is stopped at sign-in by it.'
         StoppedHeading    = 'Stopped at sign-in on 1 February 2027'
-        DefaultPromptNote = 'not locked out, but the prompt they see today disappears on 2027-02-01 unless they change their default first'
+        DefaultPromptNote = 'not stopped at sign-in, but the prompt they see today disappears on 2027-02-01 unless they change their default first'
         HeadlineStopped   = 'At their next sign-in after the retirement they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero before the date.'
-        HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in on the retirement date. The migration below still needs doing, but the immediate lockout risk is clear.'
-        RetirementTile    = 'Microsoft-provided SMS and voice delivery is retired. No opt-out. Also the deadline to have a customer-managed telecom provider configured.'
+        HeadlineNobody    = 'No user holds a phone number as their only method that satisfies MFA. On current data nobody is stopped at sign-in on the retirement date. The migration below still needs doing, but nobody is stopped at sign-in by it.'
+        RetirementTile    = 'Microsoft-provided SMS and voice delivery is retired. No opt-out. To keep SMS and voice past it, a telephony provider must be configured and users moved to it before this date.'
     }
 }
 
@@ -3249,7 +3258,7 @@ function New-TicketExport {
     foreach ($row in $criticalRows) {
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
         $body = @"
-PRIVILEGED ACCOUNT AT RISK OF SIGN-IN LOCKOUT
+PRIVILEGED ACCOUNT AT RISK OF BEING STOPPED AT SIGN-IN
 
 User: $($row.DisplayName) <$($row.UserPrincipalName)>
 Object ID: $($row.UserId)
@@ -3293,7 +3302,7 @@ Do not remove the phone method first. That creates the lockout you are trying to
         $methods = if ($row.PhoneMethodsRegistered) { $row.PhoneMethodsRegistered } else { 'none reported' }
         $guestNote = if ($row.UserType -eq 'Guest') { "`n`nGuest account. Passkey support for B2B and internal guest users follows a separate Microsoft timeline. Confirm the user can register before promising a date." } else { '' }
         $body = @"
-USER AT RISK OF SIGN-IN LOCKOUT
+USER AT RISK OF BEING STOPPED AT SIGN-IN
 
 User: $($row.DisplayName) <$($row.UserPrincipalName)>
 Object ID: $($row.UserId)
@@ -4908,7 +4917,7 @@ else {
 # day itself: these people are not locked out, but the prompt they are used to seeing
 # disappears with no warning unless somebody changes their default first.
 if ($summary.UsersDefaultingToPhonePrompt -gt 0) {
-    Write-Host "$($summary.UsersDefaultingToPhonePrompt) user(s) are not locked out but still default to SMS or voice as their preferred sign-in prompt, even though a stronger method is registered. $($retirementWording.DefaultPromptLine)" -ForegroundColor Yellow
+    Write-Host "$($summary.UsersDefaultingToPhonePrompt) user(s) are not stopped at sign-in but still default to SMS or voice as their preferred sign-in prompt, even though a stronger method is registered. $($retirementWording.DefaultPromptLine)" -ForegroundColor Yellow
 }
 
 # Immediately after, because it changes how long the queue really is.

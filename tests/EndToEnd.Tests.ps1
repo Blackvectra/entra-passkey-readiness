@@ -556,7 +556,7 @@ Describe 'A default run against a stubbed tenant' {
         # Dale and svc-scanner also default to a phone prompt, but both are already
         # BlockedAtRetirement and must not inflate this separate count.
         $script:Summary.UsersDefaultingToPhonePrompt | Should -Be 1
-        $script:StdOut | Should -Match 'not locked out but still default to SMS or voice'
+        $script:StdOut | Should -Match 'not stopped at sign-in but still default to SMS or voice'
     }
 
     It 'reports passkey adoption separately from the lockout number' {

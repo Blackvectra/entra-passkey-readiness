@@ -564,7 +564,7 @@ The second is a **strict subset** of the first. A user with no phone number and 
 | They mean | They do not mean |
 |---|---|
 | A method is **registered** against the user | That the user has signed in with it recently. The registration report carries no usage data, and nothing in this tool reads sign-in method. |
-| No **passkey** is registered | That the user has no surviving MFA method, or that they will be locked out on 2027-02-01. Check `OtherSurvivingMfaMethods`: a user on Microsoft Authenticator is perfectly safe and still belongs on these lists. |
+| No **passkey** is registered | That the user has no surviving MFA method, or that they will be stopped at sign-in on 2027-02-01. Check `OtherSurvivingMfaMethods`: a user on Microsoft Authenticator is perfectly safe and still belongs on these lists. |
 
 That second row is the point. `BlockedAtRetirement` can be zero across the whole tenant while these files have hundreds of names on them.
 
@@ -784,7 +784,7 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `Risk` | string | Critical, High, Moderate, Low, or Informational. See [docs/Risk-Classification.md](docs/Risk-Classification.md). |
 | `Reason` | string | Plain-language justification for the risk band. |
 | `NextStep` | string | What to do about this user, specific to what they have registered. Same wording as the HTML report and the ticket queue, so the three cannot disagree. Every sequence registers the surviving method before removing the phone method. |
-| `BlockedAtRetirement` | bool | **The lockout flag.** A phone method is registered and nothing else the user holds both survives the retirement and satisfies MFA. These are the accounts stopped at sign-in on 2027-02-01. See [Who actually gets stopped](#who-actually-gets-stopped). |
+| `BlockedAtRetirement` | bool | **The stopped-at-sign-in flag.** A phone method is registered and nothing else the user holds both survives the retirement and satisfies MFA. These are the accounts stopped at sign-in on 2027-02-01. See [Who actually gets stopped](#who-actually-gets-stopped). |
 | `DisplayName` | string | Directory display name. |
 | `UserPrincipalName` | string | UPN. |
 | `UserType` | string | `Member` or `Guest`. |
@@ -1010,6 +1010,8 @@ If the question is "will any of my users turn up on a Monday and be unable to wo
 
 Microsoft's blocking prompt on 2027-02-01 applies to users whose **only available MFA method is SMS or voice**. That is narrower than the risk bands, which measure whether a user holds a *passwordless* method. Microsoft Authenticator push is not passwordless and is also not being retired, so somebody holding it is `High` and is not stopped.
 
+Stopped is not locked out, and the tool never says it is. Microsoft's [retirement FAQ](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq) answers "Are customers going to get locked out?" with no: these users meet a passkey registration prompt they cannot skip, and get in by completing it. The work this count measures is the users who cannot complete it on the spot, and the help-desk time that costs on the day.
+
 The two populations cut across each other. From the sample data:
 
 | User | Band | Registered | Stopped on 2027-02-01 |
@@ -1019,7 +1021,7 @@ The two populations cut across each other. From the sample data:
 | Rosalind Achebe | Moderate | `officePhone`, `email` | **Yes** |
 | Emeka Osondu | Low | `mobilePhone`, `windowsHelloForBusiness` | No |
 
-A `Moderate` user can be stopped while a `High` user is not. Sorting your work by risk band alone will leave people locked out, which is why `BlockedAtRetirement` leads the console summary, gets its own band at the top of the HTML report, and sorts first inside each band of the action list.
+A `Moderate` user can be stopped while a `High` user is not. Sorting your work by risk band alone will leave people stopped at sign-in, which is why `BlockedAtRetirement` leads the console summary, gets its own band at the top of the HTML report, and sorts first inside each band of the action list.
 
 **Read the bands as "how much migration work", and this number as "who stops working".** Drive it to zero before the date; the bands tell you how much campaign effort stands between here and that.
 

@@ -125,7 +125,7 @@ Before reading anything else, look at `BlockedAtRetirement` in each tenant's sum
 
 It is **not** the same as the risk bands, and it does not track them. A `High` user holding Microsoft Authenticator push is not stopped, because Authenticator is not being retired. A `Moderate` user whose only method is an office phone *is* stopped, despite sitting two bands lower.
 
-Work this number down first, then work the bands. If you only ever fixed the users in this count, nobody would be locked out — everything else is about getting the estate to a phishing-resistant posture, which matters but does not have a Monday morning attached to it.
+Work this number down first, then work the bands. If you only ever fixed the users in this count, nobody would be stopped at sign-in — everything else is about getting the estate to a phishing-resistant posture, which matters but does not have a Monday morning attached to it.
 
 Two populations inside it deserve separate handling:
 

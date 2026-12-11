@@ -329,6 +329,14 @@ Describe 'New-NarrativeRequestBody' {
         $script:Body.system | Should -Match 'past tense'
     }
 
+    It 'forbids calling the stopped users locked out, which Microsoft says they are not' {
+        # Microsoft's retirement FAQ answers "Are customers going to get locked out?" with
+        # "No": the user meets a registration prompt they cannot skip. A client summary that
+        # says "locked out" contradicts the page a client may already have read.
+        $script:Body.system | Should -Match 'never locked out'
+        $script:Body.system | Should -Not -Match 'not locked out'
+    }
+
     It 'forbids inventing a cause for a check that did not complete' {
         $script:Body.system | Should -Match 'never give a cause'
     }

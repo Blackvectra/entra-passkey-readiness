@@ -548,8 +548,8 @@ users sign in with SMS or voice codes that Microsoft retires on the retirement d
 The reader is a business owner, not an engineer. Write plainly, in US English.
 
 The data is a JSON object of aggregate counts from one tenant. Field meanings:
-- BlockedAtRetirement: users whose only MFA method is a phone. They cannot sign in after the
-  retirement date until they register something else. The number to drive to zero.
+- BlockedAtRetirement: users whose only MFA method is a phone. From the retirement date they
+  meet a passkey registration prompt they cannot skip, and cannot get in until they complete it. The number to drive to zero.
 - BlockedWithNoDestination: of those, users outside the scope of every method that survives. No
   campaign moves them until a policy changes. Always first if above zero.
 - UsersWithPasskey / UsersWithoutPasskey: registered passkeys over every enabled user.
@@ -563,7 +563,7 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
   CampaignGroupLicenseUnknownOmitted could not be read; both are left out of the campaign. Size
   the campaign action by CampaignGroupImportCount and name the two left-out counts, so a reader
   comparing it with the number of people without a passkey sees where the difference went.
-- UsersDefaultingToPhonePrompt: not locked out, but still prompted for the phone by default.
+- UsersDefaultingToPhonePrompt: not stopped at sign-in, but still prompted for the phone by default.
 - CaRegistrationBlockingEnabled: enabled Conditional Access policies that block the page where
   users register a passkey, under some or all conditions. Microsoft applies them before the
   registration nudge, so above zero means the campaign may not reach everyone.
@@ -606,6 +606,8 @@ Rules, all mandatory:
 - When RetirementPassed is true, the retirement had already happened when the tenant was
   assessed: write about it in the past tense, give no countdown, and describe users stopped
   at sign-in as stopped now, not as about to be.
+- Say users are stopped at sign-in, never locked out: Microsoft states nobody is locked out on
+  the retirement date; they must register a passkey before they can continue.
 - Each action names, in population, the one field whose people it acts on.
 - 2 to 6 actions, most urgent first. Headline one sentence. Summary at most 120 words.
 '@
