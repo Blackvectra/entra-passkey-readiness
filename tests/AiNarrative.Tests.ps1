@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 #Requires -Modules Pester
 
 # Covers New-EntraSmsVoiceAiNarrative.ps1, the one script that sends anything to a third party.

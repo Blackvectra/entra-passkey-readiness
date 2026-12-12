@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
     Windows front end for the multi-tenant sweep. Type in tenants, press Run, get a folder

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 #Requires -Modules Pester
 
 # Covers the risk model documented in docs/Risk-Classification.md.

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 #Requires -Modules Pester
 
 # Covers Set-EntraPasskeyCampaign.ps1, the one script here that writes to a tenant

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
     Read-only assessment of users affected by Microsoft's Entra SMS/voice retirement and passkey migration.
@@ -3397,7 +3397,7 @@ function New-RemediationScript {
     [void]$lines.Add('      Policy.ReadWrite.AuthenticationMethod    per-user MFA state')
     [void]$lines.Add('#>')
     [void]$lines.Add('')
-    [void]$lines.Add('#Requires -Version 7.4')
+    [void]$lines.Add('#Requires -Version 7.6')
     [void]$lines.Add('#Requires -Modules Microsoft.Graph.Authentication')
     [void]$lines.Add('')
     [void]$lines.Add('Set-StrictMode -Version Latest')
@@ -3704,7 +3704,7 @@ function Protect-OutputFile {
     #
     # Windows: break inheritance, then grant the file owner and local Administrators only.
     # Linux and macOS: 0600 for a file, 0700 for a directory. The API that sets it arrived
-    # in .NET 7; every supported runtime (#Requires 7.4) has it.
+    # in .NET 7; every supported runtime (#Requires 7.6) has it.
     param(
         [Parameter(Mandatory)][string]$Path,
         [switch]$Directory

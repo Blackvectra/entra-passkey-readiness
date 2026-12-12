@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
     Diffs two Entra SMS/voice assessment exports and reports what changed between them.
@@ -485,7 +485,7 @@ function Protect-OutputFile {
     #
     # Windows: break inheritance, then grant the file owner and local Administrators only.
     # Linux and macOS: 0600 for a file, 0700 for a directory. The API that sets it arrived
-    # in .NET 7; every supported runtime (#Requires 7.4) has it.
+    # in .NET 7; every supported runtime (#Requires 7.6) has it.
     param(
         [Parameter(Mandatory)][string]$Path,
         [switch]$Directory

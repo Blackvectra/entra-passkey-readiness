@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#Requires -Version 7.4
+#Requires -Version 7.6
 <#
 .SYNOPSIS
     Runs every check CI runs: module presence, PSScriptAnalyzer, Pester.
@@ -42,7 +42,7 @@ if ($missing) {
     Write-Error "Missing module(s): $($missing -join ', '). See CONTRIBUTING.md for the install commands."
     exit 2
 }
-Write-Host "Pester $($pester.Version), PSScriptAnalyzer $($analyzer.Version)"
+Write-Host "PowerShell $($PSVersionTable.PSVersion), Pester $($pester.Version), PSScriptAnalyzer $($analyzer.Version)"
 # Day counts and file dates depend on the local zone, and CI runs the suite in more than one,
 # so say which zone this run is in: a failure that only one leg shows is read by its zone.
 $utcOffset = [System.TimeZoneInfo]::Local.GetUtcOffset([datetime]::Now)
