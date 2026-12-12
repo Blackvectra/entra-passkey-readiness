@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 #Requires -Modules Pester
 
 # Covers the population that is stopped at sign-in on 2027-02-01.

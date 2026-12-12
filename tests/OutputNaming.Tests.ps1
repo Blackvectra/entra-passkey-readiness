@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 #Requires -Modules Pester
 
 # Covers Get-DefaultOutputPath and the helper it leans on.

@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+#Requires -Version 7.6
 #Requires -Modules Pester
 
 # Covers Get-EntraPasskeyCampaignAudience.ps1: who counts as an active user for the passkey

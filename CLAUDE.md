@@ -54,7 +54,7 @@ TZ=Pacific/Auckland ./tools/Invoke-Checks.ps1   # or America/Chicago; Linux and 
 
 `tools/Invoke-Checks.ps1` is what CI and the `.githooks/pre-push` hook run (enable with `git config core.hooksPath .githooks`). It throws when either module is missing, because an absent analyzer can otherwise look like a clean run. Use it, not hand-run `Invoke-ScriptAnalyzer`, as the verdict before committing.
 
-PowerShell 7.4+, enforced by `#Requires`. `Microsoft.Graph.Authentication` is the only runtime dependency.
+PowerShell 7.6+ (the current LTS), enforced by `#Requires`. `Microsoft.Graph.Authentication` is the only runtime dependency.
 
 Six delegated read scopes, requested by `Connect-AssessmentGraph` (the operator never runs `Connect-MgGraph`): `Policy.Read.All`, `AuditLog.Read.All`, `User.Read.All`, `GroupMember.Read.All`, `RoleManagement.Read.Directory`, `PrivilegedEligibilitySchedule.Read.AzureADGroup`. Recommended role is Global Reader; Security Reader is refused the PIM for Groups read on role-assignable groups. App-only runs need the same six as application permissions; a test keeps the README, playbook and sweep help in step with the list in the script. Never add a write scope to the assessment; only `Set-EntraPasskeyCampaign.ps1 -Apply` requests write scopes.
 
