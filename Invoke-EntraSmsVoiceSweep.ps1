@@ -481,7 +481,10 @@ begin {
     }
 
 
-    $runStamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    # One reading of the clock for the whole sweep: the file stamp and the date-dependent
+    # advice at the end describe the same moment, even for a sweep that runs past midnight.
+    $sweepStart = Get-Date
+    $runStamp = $sweepStart.ToString('yyyyMMdd_HHmmss', [cultureinfo]::InvariantCulture)
     $targets = [System.Collections.Generic.List[object]]::new()
 
     if ($PSCmdlet.ParameterSetName -eq 'TenantList') {
@@ -790,24 +793,42 @@ end {
             # stranded -- only by risk band, which counts a different population.
             BlockedAtRetirement        = & $get 'BlockedAtRetirement'
             BlockedAdminsAtRetirement  = & $get 'BlockedAdminsAtRetirement'
+            # BlockedAtRetirement split by the date Microsoft gives each user: 2027-07-01
+            # for active Global Administrators, 2027-02-01 for everyone else. External users
+            # are not in either: they are ExternalPhoneOnly below. Blank when the tenant's Global Administrator read was incomplete, or the
+            # tenant was assessed by a build that predates the split -- unknown, not zero.
+            BlockedFromFeb1            = & $get 'BlockedFromFeb1'
+            BlockedFromJul1            = & $get 'BlockedFromJul1'
+            GlobalAdminDateComplete    = & $get 'GlobalAdminDateComplete'
+            # External users whose only MFA is a phone. Reported apart from
+            # BlockedAtRetirement because they cannot register a passkey in the tenant yet,
+            # so the passkey campaign that clears the headline does not clear them. Blank
+            # for a tenant assessed by a build that predates the split.
+            ExternalPhoneOnly          = & $get 'ExternalPhoneOnly'
             PasswordlessCapableInScope = & $get 'PasswordlessCapableInScope'
             # Passkey adoption per tenant. Counted over every enabled user by the
             # assessment, not over its migration candidates, so the column compares
             # tenant to tenant without needing their candidate counts to match.
             UsersWithPasskey           = & $get 'UsersWithPasskey'
             UsersWithoutPasskey        = & $get 'UsersWithoutPasskey'
+            # Who has MFA beyond SMS and voice, over every enabled user like the passkey pair.
+            # Blank for a tenant assessed by a build that predates the counts.
+            UsersWithSurvivingMfa      = & $get 'UsersWithSurvivingMfa'
+            UsersWithoutSurvivingMfa   = & $get 'UsersWithoutSurvivingMfa'
             # How many users that tenant's campaign would target. Narrower than
             # UsersWithoutPasskey, which counts everyone without one: this counts only
             # those who also hold a retiring phone method, so it sizes the actual work.
             # The per-tenant file itself sits beside that tenant's ReportPath, which is
             # already a column, so the path is not duplicated here.
             CampaignCandidates         = & $get 'CampaignCandidates'
-            # The wider rollout figure, and the two omitted counts, which differ: a
+            # The wider rollout figure, and the omitted counts, which differ by file: a
             # privileged user with no phone method is held back from the no-passkey list
             # and was never a candidate for the campaign list.
             NoPasskeyNonprivileged     = & $get 'NoPasskeyNonprivileged'
             NoPasskeyPrivilegedOmitted = & $get 'NoPasskeyPrivilegedOmitted'
             CampaignPrivilegedOmitted  = & $get 'CampaignPrivilegedOmitted'
+            NoPasskeyExternalOmitted   = & $get 'NoPasskeyExternalOmitted'
+            CampaignExternalOmitted    = & $get 'CampaignExternalOmitted'
             # The Entra group import file sizes the rollout that can actually be enrolled:
             # licensed users only. The two left-off counts are what a technician resolves
             # first (assign a license, or find out why the license read failed). Blank, not 0,
@@ -1107,6 +1128,7 @@ end {
                 if ($confidence -ne 'Complete' -and $findings -le 0) { 0 } else { 1 }
             }; Ascending = $true }, `
         @{ Expression = { & $asCount (& $readColumn $_ 'BlockedAtRetirement') }; Descending = $true }, `
+        @{ Expression = { & $asCount (& $readColumn $_ 'BlockedFromFeb1') }; Descending = $true }, `
         @{ Expression = { & $asCount (& $readColumn $_ 'Critical') }; Descending = $true }, `
         @{ Expression = { & $asCount (& $readColumn $_ 'High') }; Descending = $true }
 
@@ -1123,9 +1145,11 @@ end {
         'Customer', 'TenantProfile', 'TenantId', 'Status', 'AssessmentConfidence', 'RegistrationCampaignState',
         'PolicyMigrationState', 'SmsPolicyState', 'VoicePolicyState', 'EnabledUsersAssessed',
         'MigrationCandidates', 'Critical', 'High', 'Moderate', 'Low', 'BlockedAtRetirement',
-        'BlockedAdminsAtRetirement', 'PasswordlessCapableInScope',
-        'UsersWithPasskey', 'UsersWithoutPasskey', 'NoPasskeyNonprivileged',
+        'BlockedAdminsAtRetirement', 'BlockedFromFeb1', 'BlockedFromJul1', 'GlobalAdminDateComplete',
+        'ExternalPhoneOnly', 'PasswordlessCapableInScope',
+        'UsersWithPasskey', 'UsersWithoutPasskey', 'UsersWithSurvivingMfa', 'UsersWithoutSurvivingMfa', 'NoPasskeyNonprivileged',
         'CampaignCandidates', 'NoPasskeyPrivilegedOmitted', 'CampaignPrivilegedOmitted',
+        'NoPasskeyExternalOmitted', 'CampaignExternalOmitted',
         'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted',
         'PrivilegeDiscoveryComplete', 'PrivilegeDiscoveryGaps',
         'CaRegistrationBlockingEnabled', 'CaPhoneNotPasskeyStrengthEnabled', 'OldestReportRowUtc',
@@ -1194,12 +1218,16 @@ end {
     # Told operators to act "before then" about a date already gone by, on every run, for
     # as long as the tool kept being used. The advice inverts once the date passes: before
     # it, moving users out of scope prevents the nudge; after it, the nudge has already
-    # fired and the only remaining deadline is the hard cutoff.
-    if ((Get-Date) -lt [datetime]'2026-09-01') {
+    # fired and the only remaining deadline is the hard cutoff. Once that passes too, there
+    # is no deadline left to name: anyone still counted as blocked is stopped today.
+    if ($sweepStart -lt [datetime]'2026-09-01') {
         Write-Host '2026-09-01 is the auto-enablement date. Move users out of SMS/voice AMP scope before then to prevent it.' -ForegroundColor Yellow
     }
-    else {
+    elseif ($sweepStart -lt [datetime]'2027-02-01') {
         Write-Host 'Passkey auto-enablement began on 2026-09-01: in-scope users are already being nudged to register. 2027-02-01 is the hard cutoff.' -ForegroundColor Yellow
+    }
+    else {
+        Write-Host 'Microsoft-provided SMS and voice delivery was retired on 2027-02-01. Users counted as blocked at retirement cannot satisfy MFA with a phone today: work them first.' -ForegroundColor Yellow
     }
     Write-Host 'No tenant settings were changed.' -ForegroundColor Green
 

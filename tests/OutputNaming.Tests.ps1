@@ -16,10 +16,10 @@ BeforeAll {
             'Get-DefaultOutputPath'
         ))
 
-    # UTC-kind, as the script passes $assessmentStartUtc, which names the file by its UTC date.
-    # [datetime]'...Z' converts to local time, so these dates moved by a day east of UTC+3 or
-    # west of UTC-9, and the tests passed only on a machine near UTC.
-    $script:Date = [datetime]::new(2026, 8, 18, 9, 14, 22, [System.DateTimeKind]::Utc)
+    # Local-kind: the file is named by the operator's local date. A UTC-kind value is
+    # converted to local first, so a UTC instant here would move the expected date by a
+    # day east of UTC+14 or west of UTC-9; the UTC case has its own tests below.
+    $script:Date = [datetime]::new(2026, 8, 18, 9, 14, 22, [System.DateTimeKind]::Local)
     $script:Guid = 'c0ffee00-1111-4222-8333-444455556666'
 
     # A real, resolvable base -- not a hardcoded Windows drive letter, which Join-Path
@@ -98,18 +98,33 @@ Describe 'Get-DefaultOutputPath' {
 
     It 'names the file by date, not time, so a same-day re-run replaces rather than multiplies' {
         $morning = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]::new(2026, 8, 18, 9, 0, 0, [System.DateTimeKind]::Utc))
+            -RunDate ([datetime]::new(2026, 8, 18, 7, 0, 0, [System.DateTimeKind]::Local))
         $evening = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]::new(2026, 8, 18, 21, 0, 0, [System.DateTimeKind]::Utc))
+            -RunDate ([datetime]::new(2026, 8, 18, 23, 30, 0, [System.DateTimeKind]::Local))
 
         $morning | Should -Be $evening
+        $evening | Should -Be (Get-ExpectedPath 'Contoso')
+    }
+
+    It 'names a UTC instant by the local date it falls on, not the UTC one' {
+        # The script passes the run's UTC start. West of UTC an evening run is already
+        # tomorrow in UTC; east of it a late-UTC run is already tomorrow locally. Either way
+        # the file carries the day on the operator's own calendar. 00:30 UTC is a different
+        # local date in every zone west of UTC, and 23:30 UTC in every zone east of it, so
+        # outside UTC itself this cannot pass by agreeing with the UTC date by accident.
+        foreach ($hour in 0, 23) {
+            $instant = [datetime]::new(2026, 8, 18, $hour, 30, 0, [System.DateTimeKind]::Utc)
+            $localDay = $instant.ToLocalTime().ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)
+            $path = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base -RunDate $instant
+            $path | Should -Be (Get-ExpectedPath 'Contoso' $localDay) -Because "$($instant.ToString('o')) is $localDay locally"
+        }
     }
 
     It 'gives a different day a different file, so runs stay side by side' {
         $day1 = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]::new(2026, 8, 18, 9, 0, 0, [System.DateTimeKind]::Utc))
+            -RunDate ([datetime]::new(2026, 8, 18, 9, 0, 0, [System.DateTimeKind]::Local))
         $day2 = Get-DefaultOutputPath -CustomerName 'Contoso' -TenantGuid $script:Guid -BaseDirectory $script:Base `
-            -RunDate ([datetime]::new(2026, 8, 19, 9, 0, 0, [System.DateTimeKind]::Utc))
+            -RunDate ([datetime]::new(2026, 8, 19, 9, 0, 0, [System.DateTimeKind]::Local))
 
         $day1 | Should -Not -Be $day2
     }

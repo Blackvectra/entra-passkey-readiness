@@ -32,6 +32,7 @@ Every Microsoft Graph call is a GET. It does not modify users, groups, policies,
 | [AI client narrative](#ai-client-narrative) | An executive summary drafted by Claude from counts only, with your own API key |
 | [Can they actually move?](#can-they-actually-move) | Whether the destination method is even enabled and in scope for the people being told to move |
 | [Who actually gets stopped](#who-actually-gets-stopped) | The lockout population, which is not the same as the risk bands |
+| [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice) | Per user and per tenant: who holds a method that keeps working, and who does not |
 | [Who has a passkey](#who-has-a-passkey) | Passkey adoption: who has one registered and who does not, and why Windows Hello is not counted |
 | [Coverage](#coverage-who-this-actually-finds) | Exactly who this finds, and who it does not |
 | [Legacy per-user MFA](#legacy-per-user-mfa) | The exposure the modern policy cannot see |
@@ -258,21 +259,24 @@ If step 5 shows a policy set at `MachinePolicy` or `UserPolicy` scope (Group Pol
 .\Get-EntraSmsVoiceMigrationImpact.ps1
 ```
 
-That is the whole thing. A browser opens, you sign in as Global Reader (Security Reader works unless a group holds a directory role — see [Prerequisites](#prerequisites)), and you get two spreadsheets in a folder named for the tenant (plus the two [no-passkey exports](#the-no-passkey-exports) when privilege discovery completes):
+That is the whole thing. A browser opens, you sign in as Global Reader (Security Reader works unless a group holds a directory role — see [Prerequisites](#prerequisites)), and you get four spreadsheets in a folder named for the tenant (plus the two [no-passkey exports](#the-no-passkey-exports) when privilege discovery completes):
 
 ```
 reports\Contoso\Contoso_2026-08-18.csv
 reports\Contoso\Contoso_2026-08-18_ActionList.csv
+reports\Contoso\Contoso_2026-08-18_MfaSatisfied.csv
+reports\Contoso\Contoso_2026-08-18_MfaNeedsSetup.csv
 ```
 
 | File | What it is |
 |---|---|
 | `<tenant>_<date>.csv` | The full assessment: one risk-ranked row per exposed user, highest risk first |
 | `..._ActionList.csv` | The work list: affected users only, what they have, what to do, in plain language — no IDs. Attach it to a ticket ([sample](examples/Example-ActionList.csv)) |
+| `..._MfaSatisfied.csv` / `..._MfaNeedsSetup.csv` | Every enabled user, split by whether they hold an MFA method that survives the retirement — see [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice) |
 
-Both open straight into Excel. Values that would otherwise be read as formulas are neutralized on the way out, so a display name beginning `=` cannot execute when somebody opens the file.
+All of them open straight into Excel. Values that would otherwise be read as formulas are neutralized on the way out, so a display name beginning `=` cannot execute when somebody opens the file.
 
-The folder name comes from `-CustomerName` when you pass it, the domain of the account you signed in with if you don't, and the tenant's GUID as a last resort. Running five clients back to back produces five folders you can tell apart at a glance, not five files distinguishable only by a timestamp. A re-run the same day overwrites that day's files; different days sit side by side. Pass `-CustomerName "Contoso Manufacturing"` when the sign-in domain does not read as the client's name:
+The folder name comes from `-CustomerName` when you pass it, the domain of the account you signed in with if you don't, and the tenant's GUID as a last resort. Running five clients back to back produces five folders you can tell apart at a glance, not five files distinguishable only by a timestamp. A re-run the same day overwrites that day's files; different days sit side by side. The date is the operator's local date, so an evening correction run west of UTC replaces that morning's files rather than landing under tomorrow's date. Pass `-CustomerName "Contoso Manufacturing"` when the sign-in domain does not read as the client's name:
 
 ```powershell
 .\Get-EntraSmsVoiceMigrationImpact.ps1 -CustomerName "Contoso Manufacturing"
@@ -397,13 +401,18 @@ One row per tenant in `SweepSummary_<timestamp>.csv`. This is the file the [esta
 | `EnabledUsersAssessed` | Enabled users the assessment covered |
 | `MigrationCandidates` | Users in policy scope or with a phone method registered |
 | `Critical` / `High` / `Moderate` / `Low` | Risk-band counts. Together they equal `MigrationCandidates`. |
-| `BlockedAtRetirement` | **Users stopped at sign-in on 2027-02-01.** The column the estate is ranked on. |
+| `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** The column the estate is ranked on. |
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
+| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by the date that applies: 2027-07-01 for active Global Administrators, 2027-02-01 for everyone else. Blank when that tenant's Global Administrator read was incomplete. See [Two retirement dates](#two-retirement-dates). |
+| `GlobalAdminDateComplete` | Whether the split above could be determined |
+| `ExternalPhoneOnly` | External users whose only MFA method is a phone. Not in `BlockedAtRetirement`: they cannot register a passkey in the tenant yet. Shown beside the stranded count in the estate report. See [External users are a separate group](#external-users-are-a-separate-group). |
 | `PasswordlessCapableInScope` | In-scope users who already hold a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption in that tenant, counted over every enabled user rather than over migration candidates, so the figures compare tenant to tenant. See [Who has a passkey](#who-has-a-passkey). |
-| `NoPasskeyNonprivileged` | Rows in that tenant's `_NoPasskey_Nonprivileged.csv`: known, enabled, in-scope nonprivileged users without a registered passkey. The wider rollout figure. Not everyone without a passkey: privileged users, users missing from the registration report and pattern-excluded users are outside it. |
+| `UsersWithSurvivingMfa` / `UsersWithoutSurvivingMfa` | Users in that tenant who do, and do not, hold an MFA method beyond SMS and voice, over every enabled user. See [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice). |
+| `NoPasskeyNonprivileged` | Rows in that tenant's `_NoPasskey_Nonprivileged.csv`: known, enabled, in-scope nonprivileged users without a registered passkey. The wider rollout figure. Not everyone without a passkey: privileged users, external users, users missing from the registration report and pattern-excluded users are outside it. |
 | `CampaignCandidates` | How many users that tenant's registration campaign would target: a phone method registered and no passkey. Narrower than `UsersWithoutPasskey`, so it sizes the actual work. See [The no-passkey exports](#the-no-passkey-exports). |
 | `NoPasskeyPrivilegedOmitted` / `CampaignPrivilegedOmitted` | Privileged users held back from each of those two lists, to be worked by hand. They differ: a privileged user with no phone method is held back from the no-passkey list but was never a campaign candidate. See [Privileged accounts are held back, on purpose](#privileged-accounts-are-held-back-on-purpose). |
+| `NoPasskeyExternalOmitted` / `CampaignExternalOmitted` | External users held back from each of those two lists, because they cannot register a passkey in the tenant. A privileged external user is counted as privileged only. Blank, not zero, when privilege discovery was incomplete. See [External users are a separate group](#external-users-are-a-separate-group). |
 | `CampaignGroupImportCount` / `CampaignGroupUnlicensedOmitted` / `CampaignGroupLicenseUnknownOmitted` | Users in that tenant's `_CampaignGroup_Import.csv`, and the two counts left off it: no license, and license state not returned. Blank, not zero, when the file was withheld. |
 | `PrivilegeDiscoveryComplete` | Whether privileged-account discovery read everything it needs. When it is false, neither targeting list nor the import file was written, and the no-passkey, campaign and import counts on this row are blank, not zero. Check it before trusting any of them. Blank, rather than false, for a `Failed` tenant or a row carried forward from a summary that predates the column. |
 | `PrivilegeDiscoveryGaps` | Why discovery is incomplete: each privilege read that failed, with the likely missing consent or role where the error shows one, and each returned record that could not be attributed to a user. Blank when discovery completed. |
@@ -553,7 +562,7 @@ Three files, written beside the assessment CSV on every run where privilege disc
 
 | File | Answers |
 |---|---|
-| `_NoPasskey_Nonprivileged.csv` | **The actionable size of the passkey rollout.** Known, enabled, in-scope nonprivileged users without a registered passkey. It is **not** everyone without a passkey: users with unknown registration status (`UsersMissingFromReport`), privileged users (the omitted counts) and users excluded by `-ExcludeUpnPattern` are outside it, and each stays visible in the assessment CSV and the summary. |
+| `_NoPasskey_Nonprivileged.csv` | **The actionable size of the passkey rollout.** Known, enabled, in-scope nonprivileged users without a registered passkey. It is **not** everyone without a passkey: users with unknown registration status (`UsersMissingFromReport`), privileged users and external users (the omitted counts) and users excluded by `-ExcludeUpnPattern` are outside it, and each stays visible in the assessment CSV and the summary. |
 | `_SmsVoiceUsers_NoPasskey.csv` | **Who the registration campaign should target first.** The subset of the above who also hold a retiring SMS or voice method. |
 | `_CampaignGroup_Import.csv` | **The campaign group, ready to upload.** The licensed users from `_NoPasskey_Nonprivileged.csv`, as object IDs under the one header line Entra's [Import members](https://learn.microsoft.com/entra/identity/users/groups-bulk-import-members) template uses. Upload it as-is: Group > Members > Bulk operations > Import members. Users with no license (shared mailboxes, room and service accounts) are left off and counted in `CampaignGroupUnlicensedOmitted`; users whose license state Graph did not return are left off and counted in `CampaignGroupLicenseUnknownOmitted`. To leave out other users too, use `-ExcludeUpnPattern`, which removes them from all three files. |
 
@@ -564,7 +573,7 @@ The second is a **strict subset** of the first. A user with no phone number and 
 | They mean | They do not mean |
 |---|---|
 | A method is **registered** against the user | That the user has signed in with it recently. The registration report carries no usage data, and nothing in this tool reads sign-in method. |
-| No **passkey** is registered | That the user has no surviving MFA method, or that they will be locked out on 2027-02-01. Check `OtherSurvivingMfaMethods`: a user on Microsoft Authenticator is perfectly safe and still belongs on these lists. |
+| No **passkey** is registered | That the user has no surviving MFA method, or that they will be stopped at sign-in on 2027-02-01. Check `OtherSurvivingMfaMethods`: a user on Microsoft Authenticator is perfectly safe and still belongs on these lists. |
 
 That second row is the point. `BlockedAtRetirement` can be zero across the whole tenant while these files have hundreds of names on them.
 
@@ -651,7 +660,7 @@ That `Next step` line is the same string as the `NextStep` CSV column and the ne
 
 Every remediation sequence registers the new method before removing the phone method, because doing it in the other order creates the lockout you are trying to prevent. That ordering is enforced by a test across every risk band, not just written down.
 
-Due dates target 2026-09-01 while that date is still ahead, then fall back to 2027-02-01.
+Due dates target 2026-09-01 while that date is still ahead, then 2027-02-01. A run after 2027-02-01 has no deadline left to work to, so its tickets are due the day they are raised, and their wording describes the retirement as past. Dates are taken from the assessment's own time, not the moment the file is written.
 
 See [examples/Example-Tickets.csv](examples/Example-Tickets.csv) for a sample built from fictional data. Test your import mapping against it before running against a real tenant.
 
@@ -769,9 +778,14 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `Critical` / `High` / `Moderate` / `Low` | Risk-band counts across migration candidates |
 | `PasswordlessCapableInScope` | In-scope users who already have a surviving method |
 | `UsersWithPasskey` / `UsersWithoutPasskey` | Passkey adoption across every enabled user, not just migration candidates. With `UsersMissingFromReport` they sum to `EnabledUsersAssessed`. See [Who has a passkey](#who-has-a-passkey). |
+| `UsersWithSurvivingMfa` / `UsersWithoutSurvivingMfa` | Users who do, and do not, hold an MFA method beyond SMS and voice, across every enabled user. With `UsersMissingFromReport` they sum to `EnabledUsersAssessed`. See [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice). |
 | `CampaignCandidates` | Rows in `_SmsVoiceUsers_NoPasskey.csv`: a phone method registered, no passkey, not excluded. Always equal to the row count of the file `CampaignCandidateListPath` names. See [The no-passkey exports](#the-no-passkey-exports). |
-| `BlockedAtRetirement` | **Users stopped at sign-in on 2027-02-01.** A phone is their only method that satisfies MFA. The number to drive to zero. |
+| `NoPasskeyExternalOmitted` / `CampaignExternalOmitted` | External users held out of `_NoPasskey_Nonprivileged.csv` and `_SmsVoiceUsers_NoPasskey.csv`. `null`, not 0, when privilege discovery was incomplete. |
+| `BlockedAtRetirement` | **Users stopped at sign-in when the retirement reaches them.** A phone is their only method that satisfies MFA. The number to drive to zero. External users are not in it; they are `ExternalPhoneOnly`. |
 | `BlockedAdminsAtRetirement` | How many of those hold a privileged role |
+| `BlockedFromFeb1` / `BlockedFromJul1` | `BlockedAtRetirement` split by date: 2027-07-01 is active Global Administrators. They sum to it. Both `null`, not 0, when the Global Administrator read was incomplete. |
+| `ExternalPhoneOnly` | External users whose only MFA method is a phone, counted over the same migration candidates as `BlockedAtRetirement` and never in it. Does not depend on the Global Administrator read. See [External users are a separate group](#external-users-are-a-separate-group). |
+| `GlobalAdminDateComplete` / `GlobalAdminDateGaps` | Whether active Global Administrators could be determined, and if not, which read failed |
 | `UnrecognizedMethods` | Any registered method name this tool does not classify. Treated as not surviving, so affected users read as more exposed. |
 | `StaleAccountsInActionList` / `NeverSignedInInActionList` | How much of the work queue is probably not a person. Check these against your leaver process before anybody starts chasing names. |
 | `UsersMissingFromReport` | Enabled users with no row in the registration report (see Limitations) |
@@ -784,7 +798,9 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `Risk` | string | Critical, High, Moderate, Low, or Informational. See [docs/Risk-Classification.md](docs/Risk-Classification.md). |
 | `Reason` | string | Plain-language justification for the risk band. |
 | `NextStep` | string | What to do about this user, specific to what they have registered. Same wording as the HTML report and the ticket queue, so the three cannot disagree. Every sequence registers the surviving method before removing the phone method. |
-| `BlockedAtRetirement` | bool | **The lockout flag.** A phone method is registered and nothing else the user holds both survives the retirement and satisfies MFA. These are the accounts stopped at sign-in on 2027-02-01. See [Who actually gets stopped](#who-actually-gets-stopped). |
+| `BlockedAtRetirement` | bool | **The stopped-at-sign-in flag.** A phone method is registered and nothing else the user holds both survives the retirement and satisfies MFA. These are the accounts stopped at sign-in on their `RetirementDate`. See [Who actually gets stopped](#who-actually-gets-stopped). |
+| `RetirementDate` | date | The date Microsoft's blocking prompt applies to this user: `2027-07-01` for an active Global Administrator or an external user, `2027-02-01` for everyone else. On every row, so a sort by it is a work order. See [Two retirement dates](#two-retirement-dates). |
+| `ExternalUser` | bool | The user's credentials are homed outside this tenant (a `federated` identity or any `externalUserState`), whatever `userType` says. A row with `BlockedAtRetirement` and `ExternalUser` both true is in the summary's `ExternalPhoneOnly`, not `BlockedAtRetirement`. See [External users are a separate group](#external-users-are-a-separate-group). |
 | `DisplayName` | string | Directory display name. |
 | `UserPrincipalName` | string | UPN. |
 | `UserType` | string | `Member` or `Guest`. |
@@ -795,6 +811,7 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 | `PerUserMfaState` | string | `disabled`, `enabled`, or `enforced` from legacy per-user MFA; `(not checked)` if `-SkipLegacyPerUserMfa` was set; `(unreadable)` if Graph would not answer. Always written, so the column never appears and disappears between runs. |
 | `PhoneMethodsRegistered` | string | Semicolon-delimited subset of the retiring methods: `mobilePhone`, `alternateMobilePhone`, `officePhone`, `smsSignIn`, plus the older enum spellings `sms`, `mobileSMS`, `mobileCall`, and `alternateMobileCall`. Both generations are matched, because which one a tenant's report returns is not something to discover on the day. |
 | `AllMethodsRegistered` | string | Every method reported for the user, or `(no row in registration report)` when the report had no data for them. |
+| `SurvivingMfaMethods` | string | Semicolon-delimited subset of `AllMethodsRegistered` that keeps working after the retirement and satisfies MFA on its own, or **blank when the user holds none**. Passkeys appear here too. See [Who has MFA beyond SMS and voice](#who-has-mfa-beyond-sms-and-voice). |
 | `PasskeyMethods` | string | Semicolon-delimited subset of `AllMethodsRegistered` that are passkeys, or **blank when the user holds none**. Sort or filter on this column to split the tenant into has-a-passkey and needs-one. Narrower than `IsPasswordlessCapable` on purpose — see [Who has a passkey](#who-has-a-passkey). |
 | `PreferredMethod` | string | What the sign-in prompt defaults to today — a different question from what is merely registered. `(no row in registration report)` mirrors `AllMethodsRegistered`; `None set` means nothing in the classic second-factor list applies (a passkey-only user, typically). See [below](#preferred-method-vs-registered-methods). |
 | `IsPasswordlessCapable` | bool | Reports a passwordless method. This is the mitigating control. |
@@ -803,6 +820,27 @@ Accepts and passes through `-IncludeUnaffected`, `-SkipLegacyPerUserMfa`, `-Excl
 Eighteen columns, sorted highest risk first, then admins ahead of standard users, then display name.
 
 The registration report also returns `isMfaCapable`, `isMfaRegistered`, and a per-row timestamp. None of them changed what anybody did with the file, so they are not written. Evidence age is still reported once, as `OldestReportRowUtc` in the summary, and a user with no report row is called out in `AllMethodsRegistered` and `PreferredMethod` rather than needing a column of its own.
+
+### Who has MFA beyond SMS and voice
+
+`SurvivingMfaMethods` lists, per user, the registered methods that keep working after the retirement and satisfy MFA on their own. **Blank means none**: the user has only a phone, or no MFA method at all. Filter it non-blank for who already has something else; filter it blank for who to contact.
+
+| Counted | Not counted |
+|---|---|
+| Microsoft Authenticator (push, passwordless), OATH codes (software and hardware), passkeys and FIDO2 keys, Windows Hello for Business, the macOS Platform Credential, certificates, an external MFA provider (`externalAuthMethod`) | SMS and voice (the methods being retired); email, security questions, a Temporary Access Pass and app passwords, which survive but do not satisfy MFA alone; any method name the tool does not recognize, so an unknown spelling never makes a user look covered |
+
+The summary counts both sides over every enabled user: `UsersWithSurvivingMfa + UsersWithoutSurvivingMfa + UsersMissingFromReport = EnabledUsersAssessed`, printed on the console under **MFA beyond SMS and voice** and shown in the HTML report as the "MFA beyond SMS/voice" and "No MFA beyond SMS/voice" cards. `UsersWithoutSurvivingMfa` is wider than `BlockedAtRetirement`: it also holds users with no MFA method at all, and external and pattern-excluded users. For who to act on first, use the action list.
+
+The counts always cover the whole tenant; the assessment CSV carries every user only with `-IncludeUnaffected`. As with passkeys, this is registration, not use.
+
+Every run also writes the two sides as their own files, from every enabled user, so the list of who to contact needs no filtering and no extra switch. Both are built by the function that produces the two counts, so each count is its file's row count:
+
+| File | Who is on it | Columns worth knowing |
+|---|---|---|
+| `<stem>_MfaSatisfied.csv` ([sample](examples/Example-MfaSatisfied.csv)) | Users holding at least one counted method | `SurvivingMfaMethods`, `PasskeyMethods` (a user here may still need a passkey), `PhoneMethodsRegistered` (a phone that can be removed once the other method is confirmed) |
+| `<stem>_MfaNeedsSetup.csv` ([sample](examples/Example-MfaNeedsSetup.csv)) | Users holding none | `Gap`: SMS or voice is their only MFA method (with their retirement date), no MFA method registered, or no method that satisfies MFA on its own. `RegisterThis`: a passkey or Microsoft Authenticator; a FIDO2 key or platform passkey set up with the user directly for a privileged account; for an external user, Authenticator or another surviving method in this tenant, or home-tenant MFA trust, because [a passkey cannot be registered for external users in the resource tenant](https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues) |
+
+Users with no row in the registration report are in **neither** file — their methods are unknown, not missing — and the console prints how many to check by hand. `NeedsSetup` names who cannot satisfy MFA, so treat both files as targeting lists: attach them to the ticket or a secure share, not an email. Neither says a user is ready: nothing in a run verifies that a method is used.
 
 ### Who has a passkey
 
@@ -840,7 +878,7 @@ A user with no row in the registration report is counted in neither figure. Thei
 |---|---|
 | Assessment CSV, `PasskeyMethods` | Per user. With `-IncludeUnaffected`, the whole enabled tenant; filter blank for who still needs one. `AllMethodsRegistered` beside it is the full method list, Windows Hello and Authenticator included. |
 | Summary and `-HtmlReport` | `UsersWithPasskey` and `UsersWithoutPasskey`, shown in the HTML as the "Hold a passkey" and "No passkey" cards. |
-| `<stem>_NoPasskey_Nonprivileged.csv` | The campaign list: known, enabled, in-scope nonprivileged users without a passkey. Privileged accounts are held out of it but still appear in the assessment CSV. See [The no-passkey exports](#the-no-passkey-exports). |
+| `<stem>_NoPasskey_Nonprivileged.csv` | The campaign list: known, enabled, in-scope nonprivileged users without a passkey. Privileged and external accounts are held out of it but still appear in the assessment CSV. See [The no-passkey exports](#the-no-passkey-exports). |
 
 **Registered is not used.** Every figure here comes from registration. Nothing in a run reads which method a user signed in with, whether the passkey policy covers them, or whether a sign-in succeeded, so a populated `PasskeyMethods` is not evidence of adoption in use. The Authentication methods **Activity** blade's Usage tab answers that question.
 
@@ -1010,6 +1048,24 @@ If the question is "will any of my users turn up on a Monday and be unable to wo
 
 Microsoft's blocking prompt on 2027-02-01 applies to users whose **only available MFA method is SMS or voice**. That is narrower than the risk bands, which measure whether a user holds a *passwordless* method. Microsoft Authenticator push is not passwordless and is also not being retired, so somebody holding it is `High` and is not stopped.
 
+Stopped is not locked out, and the tool never says it is. Microsoft's [retirement FAQ](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq) answers "Are customers going to get locked out?" with no: these users meet a passkey registration prompt they cannot skip, and get in by completing it. The work this count measures is the users who cannot complete it on the spot, and the help-desk time that costs on the day.
+
+### Two retirement dates
+
+The same [FAQ](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq) gives two groups until **2027-07-01**: Global Administrators while the role is active, and external users. Everyone else is on 2027-02-01, including a Global Administrator who is only PIM-eligible and has not activated, and an internal guest. Each row's `RetirementDate` says which applies, and the summary splits `BlockedAtRetirement` into `BlockedFromFeb1` and `BlockedFromJul1`.
+
+- **Active Global Administrator** means the role is in force when the assessment runs: a standing assignment, direct or through a role-assignable group, or a PIM activation running at that moment (`/roleManagement/directory/roleAssignmentScheduleInstances`, under the `RoleManagement.Read.Directory` already requested). A Global Administrator who activates only now and then is on 2027-02-01 on a run made between activations. That is the earlier date, so the safe one.
+- **External** is decided by how the user signs in, not by `userType`, because Microsoft [states the two are independent](https://learn.microsoft.com/entra/external-id/user-properties): a user with a `federated` sign-in identity (another Entra organization, a Microsoft account, Google, email one-time passcode, a SAML provider), or with any `externalUserState`, which also catches an invitation not yet redeemed. A B2B member is external; an internal guest is not.
+- **When the Global Administrator read fails**, every internal user is shown on 2027-02-01 and both split counts are `null`. A deadline shown too early costs a technician time; one shown too late costs a user their sign-in.
+
+### External users are a separate group
+
+An external user whose only MFA method is a phone is not counted in `BlockedAtRetirement`. That number's fix is a passkey, and passkey registration [isn't supported for external users in the resource tenant](https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues); Microsoft's [FAQ](https://learn.microsoft.com/entra/identity/authentication/concept-sms-voice-retirement-faq) planned passkey support for B2B guests and members for Q1 2027 as of December 2026; check the known-issues page before relying on either. They are counted as `ExternalPhoneOnly` instead, over the same candidates, and their row still reads `BlockedAtRetirement` true with `ExternalUser` true, so the CSV carries both facts.
+
+The advice for them is a different method, before 2027-07-01: Microsoft Authenticator or another surviving method registered in this tenant, or, if their home organization uses Microsoft Entra, [trusting MFA from their home tenant](https://learn.microsoft.com/entra/external-id/cross-tenant-access-settings-b2b-collaboration#to-change-inbound-trust-settings-for-mfa-and-device-claims) in cross-tenant access settings. The console, HTML report, action list and tickets (heading *EXTERNAL USER WITH ONLY A PHONE FOR MFA*, due 2027-07-01) name them apart. Microsoft does not document what its blocking prompt does for an external user who cannot register a passkey, and the tool does not guess.
+
+External users are held out of `_NoPasskey_Nonprivileged.csv`, `_SmsVoiceUsers_NoPasskey.csv` and `_CampaignGroup_Import.csv`, and counted per file as `NoPasskeyExternalOmitted` and `CampaignExternalOmitted`; the console prints both. A user who is both privileged and external is counted as privileged only, so nobody is in two omitted counts. `Get-EntraPasskeyCampaignAudience.ps1` applies the same rule and lists them on its excluded file with the reason `External`.
+
 The two populations cut across each other. From the sample data:
 
 | User | Band | Registered | Stopped on 2027-02-01 |
@@ -1019,7 +1075,7 @@ The two populations cut across each other. From the sample data:
 | Rosalind Achebe | Moderate | `officePhone`, `email` | **Yes** |
 | Emeka Osondu | Low | `mobilePhone`, `windowsHelloForBusiness` | No |
 
-A `Moderate` user can be stopped while a `High` user is not. Sorting your work by risk band alone will leave people locked out, which is why `BlockedAtRetirement` leads the console summary, gets its own band at the top of the HTML report, and sorts first inside each band of the action list.
+A `Moderate` user can be stopped while a `High` user is not. Sorting your work by risk band alone will leave people stopped at sign-in, which is why `BlockedAtRetirement` leads the console summary, gets its own band at the top of the HTML report, and sorts first inside each band of the action list.
 
 **Read the bands as "how much migration work", and this number as "who stops working".** Drive it to zero before the date; the bands tell you how much campaign effort stands between here and that.
 

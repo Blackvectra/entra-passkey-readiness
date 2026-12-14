@@ -19,18 +19,28 @@
     Run it after any change to the risk model, the remediation text, or the CSV schema.
     tests/Samples.Tests.ps1 checks the results agree with each other and with the script.
 
+.PARAMETER OutputDirectory
+    Where to write the samples. Defaults to examples/ itself, which is what regenerating
+    them means. tests/Samples.Tests.ps1 points it at a scratch folder and compares the
+    result with the committed files, so running the suite never rewrites tracked files.
+
 .EXAMPLE
     ./examples/New-ExampleOutput.ps1
 #>
 
 [CmdletBinding()]
-param()
+param(
+    [ValidateNotNullOrEmpty()][string]$OutputDirectory = $PSScriptRoot
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$examplesDir = $PSScriptRoot
+if (-not (Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
+    throw "OutputDirectory '$OutputDirectory' does not exist."
+}
+$examplesDir = (Resolve-Path -LiteralPath $OutputDirectory).Path
 
 . (Join-Path $repoRoot 'tests/TestHelpers.ps1')
 . (Import-ScriptFunction -Path (Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1') -Name @(
@@ -39,9 +49,14 @@ $examplesDir = $PSScriptRoot
         'Get-RemediationStep'
         'Test-OnlyPhoneBasedMfa'
         'Get-PasskeyMethodList'
+        'Get-SurvivingMfaMethodList'
+        'Get-MfaCoverage'
         'Get-NoPasskeyCandidate'
+        'Split-NoPasskeyCandidate'
         'ConvertTo-SafeHtml'
         'Get-MfaEnforcementStatement'
+        'Get-RetirementWording'
+        'Get-UserRetirementDate'
         'Get-ExecutiveSummary'
         'New-HtmlReport'
         'Test-RowFlag'
@@ -91,6 +106,9 @@ $survivingMfaMethods = @(
 # what the published sample says about passkey adoption, and a copy that drifted would
 # publish a figure the tool does not produce.
 $passkeyMethods = (Get-MethodListsFromScript -Path (Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1')).PasskeyMethods
+# Lifted too, and not the transcribed $survivingMfaMethods above: this one decides what the
+# published SurvivingMfaMethods column and its counts say.
+$liftedSurvivingMfaMethods = (Get-MethodListsFromScript -Path (Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1')).SurvivingMfaMethods
 # The campaign file's header, lifted rather than retyped for the same reason: a sample whose
 # columns differ from the tool's is a mapping somebody builds a PSA import against and then
 # finds the wrong data in the wrong field.
@@ -114,7 +132,10 @@ $directory = @(
     @{ Name = 'Dale Hendricks'; Upn = 'dale.hendricks@fabrikam-example.com'
         Type = 'Member'; IsAdmin = $true; Sms = $true; Voice = $true
         Methods = @('mobilePhone', 'email'); Passwordless = $false; LegacyMfa = 'disabled'; SignInAge = 4
-        PreferredRaw = 'sms' }
+        PreferredRaw = 'sms'
+        # An active Global Administrator, so Microsoft's date for him is 2027-07-01: the
+        # sample shows the later date on a stopped privileged row.
+        Privilege = 'Active role'; GlobalAdmin = $true }
 
     @{ Name = 'Priya Raghunathan'; Upn = 'priya.raghunathan@fabrikam-example.com'
         Type = 'Member'; IsAdmin = $true; Sms = $true; Voice = $false
@@ -139,7 +160,10 @@ $directory = @(
     @{ Name = 'Ingrid Solberg'; Upn = 'ingrid.solberg_northwind-example.com#EXT#@fabrikam-example.onmicrosoft.com'
         Type = 'Guest'; IsAdmin = $false; Sms = $true; Voice = $false
         Methods = @('mobilePhone'); Passwordless = $false; LegacyMfa = 'disabled'; SignInAge = 4
-        PreferredRaw = 'sms' }
+        PreferredRaw = 'sms'
+        # A B2B guest signing in with her own organization's account: external, so on
+        # 2027-07-01 like an active Global Administrator. An internal guest would not be.
+        External = $true }
 
     # In scope, no phone method, and a surviving method that is not passwordless. High, and
     # not stopped at sign-in: the pair of facts the BlockedAtRetirement column exists to keep apart.
@@ -210,14 +234,25 @@ $rows = foreach ($person in $directory) {
     $risk = Get-RiskAssessment -InPolicyScope ($person.Sms -or $person.Voice) `
         -HasPhoneMethodRegistered $hasPhone -IsPasswordlessCapable $person.Passwordless `
         -IsAdmin $person.IsAdmin -UserType $person.Type -PerUserMfaState $person.LegacyMfa
+    $isExternal = $person.ContainsKey('External') -and $person['External']
+    $onlyPhone = Test-OnlyPhoneBasedMfa -MethodsRegistered ([string[]]$person.Methods) `
+        -PhoneMethods $phoneMethods -SurvivingMfaMethods $survivingMfaMethods
+    # Mirrors the script: an external user whose only MFA is a phone is the separate
+    # external group, with its own reason and next step (no pattern exclusions here).
+    $externalPhoneOnly = $onlyPhone -and $isExternal
 
     [PSCustomObject][ordered]@{
         Risk                   = $risk[0]
-        Reason                 = $risk[1]
-        NextStep               = Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhone `
-            -UserType $person.Type -PhoneMethodsRegistered $phoneList -PerUserMfaState $person.LegacyMfa -Now ([datetime]'2026-08-17T09:14:22Z')
-        BlockedAtRetirement    = Test-OnlyPhoneBasedMfa -MethodsRegistered ([string[]]$person.Methods) `
-            -PhoneMethods $phoneMethods -SurvivingMfaMethods $survivingMfaMethods
+        Reason                 = if ($externalPhoneOnly) { "$($risk[1]) External user: a passkey cannot be registered for them in this tenant yet." } else { $risk[1] }
+        NextStep               = if ($externalPhoneOnly) { (Get-RetirementWording -Now ([datetime]'2026-08-17T09:14:22Z')).ExternalNextStep }
+                                 else {
+                                     Get-RemediationStep -Risk $risk[0] -HasPhoneMethodRegistered $hasPhone `
+                                         -UserType $person.Type -PhoneMethodsRegistered $phoneList -PerUserMfaState $person.LegacyMfa -ExternalUser:$isExternal -Now ([datetime]'2026-08-17T09:14:22Z')
+                                 }
+        BlockedAtRetirement    = $onlyPhone
+        RetirementDate         = Get-UserRetirementDate -IsExternal $isExternal `
+            -IsActiveGlobalAdmin ($person.ContainsKey('GlobalAdmin') -and $person['GlobalAdmin']) -GlobalAdminComplete $true
+        ExternalUser           = $isExternal
         DisplayName            = $person.Name
         UserPrincipalName      = $person.Upn
         UserType               = $person.Type
@@ -228,6 +263,8 @@ $rows = foreach ($person in $directory) {
         DaysSinceLastSignIn    = $person.SignInAge
         PhoneMethodsRegistered = $phoneList
         AllMethodsRegistered   = ($person.Methods -join '; ')
+        SurvivingMfaMethods    = Get-SurvivingMfaMethodList -MethodsRegistered ([string[]]$person.Methods) `
+            -SurvivingMfaMethods $liftedSurvivingMfaMethods
         PasskeyMethods         = Get-PasskeyMethodList -MethodsRegistered ([string[]]$person.Methods) `
             -PasskeyMethods $passkeyMethods
         # ContainsKey, not a dot: StrictMode Latest throws on a missing hashtable key, and
@@ -297,11 +334,20 @@ $summary = [PSCustomObject][ordered]@{
     UsersWithoutPasskey        = @($rows | Where-Object {
         -not $_.PasskeyMethods -and $_.AllMethodsRegistered -ne $script:NoReportRowMarker
     }).Count
+    # The same function that writes the two coverage samples below, as in the script.
+    UsersWithSurvivingMfa      = (Get-MfaCoverage -Rows $rows).Satisfied.Count
+    UsersWithoutSurvivingMfa   = (Get-MfaCoverage -Rows $rows).NeedsSetup.Count
     # Backfilled below, once the campaign list has actually been built, so the sample
     # cannot claim a count its own published CSV does not contain.
     CampaignCandidates         = 0
-    BlockedAtRetirement        = @($candidates | Where-Object BlockedAtRetirement).Count
-    BlockedAdminsAtRetirement  = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.IsAdmin }).Count
+    # External users are counted apart, as ExternalPhoneOnly, exactly as the script does.
+    BlockedAtRetirement        = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser }).Count
+    BlockedAdminsAtRetirement  = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.IsAdmin }).Count
+    ExternalPhoneOnly          = @($candidates | Where-Object { $_.BlockedAtRetirement -and $_.ExternalUser }).Count
+    BlockedFromFeb1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.RetirementDate -eq '2027-02-01' }).Count
+    BlockedFromJul1            = @($candidates | Where-Object { $_.BlockedAtRetirement -and -not $_.ExternalUser -and $_.RetirementDate -eq '2027-07-01' }).Count
+    GlobalAdminDateComplete    = $true
+    GlobalAdminDateGaps        = ''
     UsersDefaultingToPhonePrompt = @($rows | Where-Object {
             $_.Risk -ne 'Excluded' -and -not $_.BlockedAtRetirement -and
             $_.PreferredMethod -in @('Phone', 'Alt phone', 'Office phone')
@@ -352,8 +398,12 @@ $noPasskeyArgs = @{
 $allNoPasskey = @(Get-NoPasskeyCandidate @noPasskeyArgs)
 $allCampaign = @(Get-NoPasskeyCandidate @noPasskeyArgs -RequirePhoneMethod)
 
-$noPasskeyRows = @($allNoPasskey | Where-Object { -not $_.PrivilegeSource })
-$campaignRows = @($allCampaign | Where-Object { -not $_.PrivilegeSource })
+# The assessment's own split, so the samples hold back privileged and external users the
+# way a run does -- Ingrid, the external guest, is on neither sample list.
+$noPasskeySplit = Split-NoPasskeyCandidate -Candidates $allNoPasskey
+$campaignSplit = Split-NoPasskeyCandidate -Candidates $allCampaign
+$noPasskeyRows = @($noPasskeySplit.Kept)
+$campaignRows = @($campaignSplit.Kept)
 
 $noPasskeyPath = Join-Path $examplesDir 'Example-NoPasskeyNonprivileged.csv'
 Export-AssessmentCsv -Data @($noPasskeyRows | Select-Object $campaignColumns) -Path $noPasskeyPath `
@@ -365,13 +415,29 @@ Export-AssessmentCsv -Data @($campaignRows | Select-Object $campaignColumns) -Pa
 
 $summary.CampaignCandidates = $campaignRows.Count
 $summary | Add-Member -NotePropertyName NoPasskeyNonprivileged -NotePropertyValue $noPasskeyRows.Count
-$summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue @($allNoPasskey | Where-Object { $_.PrivilegeSource }).Count
-$summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue @($allCampaign | Where-Object { $_.PrivilegeSource }).Count
+$summary | Add-Member -NotePropertyName NoPasskeyPrivilegedOmitted -NotePropertyValue @($noPasskeySplit.PrivilegedOmitted).Count
+$summary | Add-Member -NotePropertyName CampaignPrivilegedOmitted -NotePropertyValue @($campaignSplit.PrivilegedOmitted).Count
+$summary | Add-Member -NotePropertyName NoPasskeyExternalOmitted -NotePropertyValue @($noPasskeySplit.ExternalOmitted).Count
+$summary | Add-Member -NotePropertyName CampaignExternalOmitted -NotePropertyValue @($campaignSplit.ExternalOmitted).Count
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryComplete -NotePropertyValue $true
 $summary | Add-Member -NotePropertyName PrivilegeDiscoveryGaps -NotePropertyValue ''
 
+# Who can satisfy MFA once SMS and voice are retired, and who needs something set up,
+# through the function a real run calls.
+$mfaCoverage = Get-MfaCoverage -Rows $rows
+$scriptPath = Join-Path $repoRoot 'Get-EntraSmsVoiceMigrationImpact.ps1'
+$mfaSatisfiedPath = Join-Path $examplesDir 'Example-MfaSatisfied.csv'
+$mfaNeedsSetupPath = Join-Path $examplesDir 'Example-MfaNeedsSetup.csv'
+Export-AssessmentCsv -Data $mfaCoverage.Satisfied -Path $mfaSatisfiedPath `
+    -HeaderWhenEmpty (Get-ScriptArrayVariable -Path $scriptPath -Name 'MfaSatisfiedColumns') -SkipAclHardening
+Export-AssessmentCsv -Data $mfaCoverage.NeedsSetup -Path $mfaNeedsSetupPath `
+    -HeaderWhenEmpty (Get-ScriptArrayVariable -Path $scriptPath -Name 'MfaNeedsSetupColumns') -SkipAclHardening
+
 $ticketPath = Join-Path $examplesDir 'Example-Tickets.csv'
-$null = New-TicketExport -Rows $rows -Path $ticketPath -Customer $customer -MaxIndividual 50 -History @{} -SkipAclHardening
+# Dated by the sample's own assessment time, so the due dates and wording do not change
+# on their own when a deadline passes and break the reproducibility test with no commit.
+$null = New-TicketExport -Rows $rows -Path $ticketPath -Customer $customer -MaxIndividual 50 -History @{} -SkipAclHardening `
+    -Now ([datetime]$sampleAssessmentTimeUtc)
 
 $reportPath = Join-Path $examplesDir 'Example-Report.html'
 $null = New-HtmlReport -Summary $summary -Rows $rows -Path $reportPath -Customer $customer -SkipAclHardening
@@ -391,6 +457,7 @@ $null = New-HtmlReport -Summary $summary -Rows $rows -Path $reportPath -Customer
 $estateRows = @(
     [PSCustomObject]@{ Customer = 'Contoso Manufacturing'; Status = 'Success'; AssessmentConfidence = 'Complete'
         PolicyMigrationState = 'migrationComplete'; BlockedAtRetirement = 14; BlockedAdminsAtRetirement = 2
+        BlockedFromFeb1 = 12; BlockedFromJul1 = 2; ExternalPhoneOnly = 3
         Critical = 3; High = 41; MigrationCandidates = 96; EnabledUsersAssessed = 420; Error = ''
         AssessmentTimeUtc = '2026-08-18T08:12:00.0000000Z' }
     [PSCustomObject]@{ Customer = 'Fabrikam Legal'; Status = 'Success'; AssessmentConfidence = 'LowerBound'
@@ -422,7 +489,9 @@ New-EstateReportHtml -Rollup (Get-EstateRollup -Rows $estateRows -GeneratedAt ([
     -GeneratedAt ([datetime]'2026-08-18T09:00:00') -SourceName 'SweepSummary_20260818_090000.csv' |
     Out-File -LiteralPath $estatePath -Encoding utf8 -Force
 
-$generated = @($assessmentPath, $actionListPath, $noPasskeyPath, $campaignPath, $ticketPath, $reportPath, $estatePath)
+# Every sample written above belongs here: one left out is CRLF on Windows and fails the
+# byte-for-byte regeneration test there only, which is how the MFA coverage pair first broke CI.
+$generated = @($assessmentPath, $actionListPath, $noPasskeyPath, $campaignPath, $mfaSatisfiedPath, $mfaNeedsSetupPath, $ticketPath, $reportPath, $estatePath)
 
 # Export-Csv ends records with [Environment]::NewLine, so the same inputs give CRLF on
 # Windows and LF elsewhere. A real export may keep its platform's endings; the published

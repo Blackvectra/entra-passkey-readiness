@@ -196,8 +196,9 @@ No tenant settings were changed
 <div class="lede">
 <p>12 of 12 enabled users are migration candidates: they are targeted by the SMS or voice authentication methods policy, they have a phone-based method registered, or both.</p>
 <p>7 of them have no phishing-resistant method registered today, so they are the population a passkey campaign needs to reach.</p>
-<p>Of those, 7 hold a phone number as their only method that satisfies MFA. These are the accounts that stop working on 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in. 2 of them are privileged.</p>
+<p>Of those, 6 hold a phone number as their only method that satisfies MFA. These are the accounts that stop working on 1 February 2027: at their next sign-in they meet a passkey registration prompt they cannot skip, and until they complete it they cannot get in. 2 of them are privileged. 1 of them is an active Global Administrator, for whom Microsoft&#39;s date is 1 July 2027 rather than 1 February.</p>
 <p>Anyone who cannot complete that registration at the moment they are stopped -- no compatible device to hand, signing in from a shared terminal, or on the phone to the help desk from an airport -- is unable to work until they can. Driving this number to zero before the date is the whole job; the other counts describe how much campaign work stands between here and that.</p>
+<p>Separately, 1 is an external user whose only MFA method here is a phone. Their date is 1 July 2027. They are counted apart from the users above because they cannot register a passkey in this tenant yet; before that date they need another surviving method here, or MFA trusted from their home organization.</p>
 <p>2 of those accounts hold a privileged role. Privileged accounts are the first remediation priority: if one is blocked at sign-in and its recovery path also depends on a phone number, the result is an availability problem on top of an authentication problem. Confirm the emergency-access accounts specifically.</p>
 <p>2 user(s) have a phone method registered but did not resolve into the modern policy scope. That pattern usually means legacy per-user MFA, which is equally in scope for the retirement and is not readable through the least-privilege Graph surface this assessment uses. Treat it as a finding to validate manually, not as a clean result.</p>
 <p>2 of the 8 users in policy scope (25%) already hold a method that survives the retirement. That figure is the progress measure worth tracking between runs.</p>
@@ -205,16 +206,19 @@ No tenant settings were changed
 
 <div class="clock">
 <div><div class="d">15 days</div><div class="t"><strong>1 September 2026</strong> &mdash; users in SMS or voice scope are auto-enabled for passkeys and nudged to register at next MFA sign-in.</div></div>
-<div><div class="d">168 days</div><div class="t"><strong>1 February 2027</strong> &mdash; Microsoft-provided SMS and voice delivery is retired. No opt-out. Also the deadline to have a customer-managed telecom provider configured.</div></div>
+<div><div class="d">168 days</div><div class="t"><strong>1 February 2027</strong> &mdash; Microsoft-provided SMS and voice delivery is retired. No opt-out. To keep SMS and voice past it, a telephony provider must be configured and users moved to it before this date.</div></div>
+<div><div class="d">318 days</div><div class="t"><strong>1 July 2027</strong> &mdash; Active Global Administrators and external users keep Microsoft-provided SMS and voice until this date. A Global Administrator who is only PIM-eligible, and an internal guest, stay on 1 February. External users cannot register a passkey in this tenant yet, so they need another method before it.</div></div>
 </div>
 
 <h2>Stopped at sign-in on 1 February 2027</h2>
 <div class="headline bad">
-<div class="hn">7</div>
+<div class="hn">6</div>
 <div class="ht">
 users hold a phone number as their only method that satisfies MFA. At their next sign-in after the retirement they meet a passkey registration prompt they cannot skip, and cannot work until they complete it. Drive this number to zero before the date.
 </div>
 </div>
+<div class="note">By date: <strong>5</strong> on 1 February 2027, and <strong>1</strong> on 1 July 2027, the later date for active Global Administrators. The per-user RetirementDate column says which date applies to whom.</div>
+<div class="note"><strong>1</strong> is an external user whose only MFA method here is a phone. Microsoft gives them until 2027-07-01, but they cannot register a passkey in this tenant yet. Before then, have each register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. They are not in the number above; the ExternalUser column marks them.</div>
 
 <h2>Exposure</h2>
 <div class="bar"><div class="seg s-crit" style="width:16.67%" title="Critical: 2"></div><div class="seg s-high" style="width:41.67%" title="High: 5"></div><div class="seg s-mod" style="width:16.67%" title="Moderate: 2"></div><div class="seg s-low" style="width:25%" title="Low: 3"></div></div>
@@ -235,9 +239,11 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <div class="card"><div class="n">2</div><div class="l">Hold a passkey</div></div>
 <div class="card"><div class="n">10</div><div class="l">No passkey</div></div>
 <div class="card"><div class="n">0</div><div class="l">Unknown status</div></div>
-<div class="card"><div class="n">5</div><div class="l">SMS/voice, no passkey</div></div>
+<div class="card"><div class="n">5</div><div class="l">MFA beyond SMS/voice</div></div>
+<div class="card"><div class="n">7</div><div class="l">No MFA beyond SMS/voice</div></div>
+<div class="card"><div class="n">4</div><div class="l">SMS/voice, no passkey</div></div>
 </div>
-<p class="note">These are registration figures, not usage or policy-eligibility figures. A registered passkey is not evidence that it has been used or that the user is inside the passkey policy's scope, and &quot;no passkey&quot; is not the same as being locked out on 2027-02-01 &mdash; see the per-user rows for what else each user holds. &quot;SMS/voice, no passkey&quot; is a subset of &quot;No passkey&quot;, not the whole of it. The tenant-wide figures above include privileged accounts. The targeting exports exclude them: 4 held back from the no-passkey list and 3 from the SMS/voice campaign list, to be worked by hand rather than in a bulk campaign. Omitted does not mean lower risk.</p>
+<p class="note">These are registration figures, not usage or policy-eligibility figures. A registered passkey is not evidence that it has been used or that the user is inside the passkey policy's scope, and &quot;no passkey&quot; is not the same as being locked out on 2027-02-01 &mdash; see the per-user rows for what else each user holds. &quot;SMS/voice, no passkey&quot; is a subset of &quot;No passkey&quot;, not the whole of it. The tenant-wide figures above include privileged accounts. The targeting exports exclude them: 4 held back from the no-passkey list and 3 from the SMS/voice campaign list, to be worked by hand rather than in a bulk campaign. Omitted does not mean lower risk. External users are held out as well, because they cannot register a passkey in this tenant: 1 from the no-passkey list and 1 from the SMS/voice campaign list.</p>
 
 <h2>Tenant configuration</h2>
 <dl>
@@ -256,7 +262,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <dt>Users in voice scope</dt><dd>5</dd>
 <dt>Oldest report row</dt><dd>2026-08-16T03:12:44Z &mdash; the registration report lags live directory state, so this is the age of the evidence</dd>
 <dt>Users missing from report</dt><dd>0</dd>
-<dt>Still default to SMS/voice at sign-in</dt><dd>1 &mdash; not locked out, but the prompt they see today disappears on 2027-02-01 unless they change their default first</dd>
+<dt>Still default to SMS/voice at sign-in</dt><dd>1 &mdash; not stopped at sign-in, but the prompt they see today disappears on 2027-02-01 unless they change their default first</dd>
 </dl>
 
 <h2>Actionable findings (9)</h2>
@@ -306,8 +312,8 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <td>SMS</td>
 <td class="mono">mobilePhone</td>
 <td class="no">No</td>
-<td class="reason">Guest is in scope via SMS/voice policy, has a phone method registered, and lacks a reported passwordless method; validate B2B passkey readiness.
-<div class="next"><span class="next-l">Next step</span>Include in the passkey registration campaign, but confirm this guest can register before committing to a date: B2B and internal guest passkey support follows a separate Microsoft timeline. Leave mobilePhone in place until a surviving method is confirmed working.</div></td>
+<td class="reason">Guest is in scope via SMS/voice policy, has a phone method registered, and lacks a reported passwordless method; validate B2B passkey readiness. External user: a passkey cannot be registered for them in this tenant yet.
+<div class="next"><span class="next-l">Next step</span>External user: a passkey cannot be registered for external users in this tenant yet; Microsoft plans to add support, so check https://learn.microsoft.com/entra/identity/authentication/how-to-authentication-passkeys-fido2#known-issues before asking for one. Before 2027-07-01, have them register Microsoft Authenticator or another surviving method in this tenant, or, if their organization uses Microsoft Entra, trust MFA from their home tenant in cross-tenant access settings. Remove the phone only once the replacement is confirmed.</div></td>
 </tr>
 <tr>
 <td class="name">Marcus Whitfield<div class="upn">marcus.whitfield@fabrikam-example.com</div></td>
@@ -364,7 +370,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <td class="mono">alternateMobilePhone</td>
 <td class="no">No</td>
 <td class="reason">Phone method is registered outside resolved modern policy scope; validate legacy per-user MFA exposure.
-<div class="next"><span class="next-l">Next step</span>Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, remove alternateMobilePhone once a phishing-resistant method is confirmed. This run tried to read that state and Graph would not answer for this user, so it has to be confirmed by hand rather than re-run.</div></td>
+<div class="next"><span class="next-l">Next step</span>Check this user in the legacy per-user MFA service settings. If they are enabled for SMS or voice there, convert them to the modern authentication methods policy so the exposure becomes measurable, then remediate as High. If the registration is simply stale, confirm a phishing-resistant method, then remove alternateMobilePhone. This run tried to read that state and Graph would not answer for this user, so it has to be confirmed by hand rather than re-run.</div></td>
 </tr>
 <tr>
 <td class="name">Sofia Marchetti<div class="upn">sofia.marchetti@fabrikam-example.com</div></td>
@@ -373,7 +379,7 @@ users hold a phone number as their only method that satisfies MFA. At their next
 <td class="mono">mobilePhone</td>
 <td class="no">No</td>
 <td class="reason">Phone method is registered outside every resolved scope, and legacy per-user MFA is disabled for this user; treat as a stale registration.
-<div class="next"><span class="next-l">Next step</span>No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm a phishing-resistant method is registered, then remove mobilePhone.</div></td>
+<div class="next"><span class="next-l">Next step</span>No legacy per-user MFA exposure: this run read the per-user MFA state and it is disabled, so the phone registration is stale rather than a live sign-in path. Confirm a phishing-resistant method, then remove mobilePhone.</div></td>
 </tr>
 </tbody>
 </table>

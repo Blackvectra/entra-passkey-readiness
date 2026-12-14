@@ -80,6 +80,11 @@ TicketHistory.json
 *_CampaignChange.json
 *_CampaignGroup_Import.csv
 
+# MFA coverage: every enabled user with their registered methods, and a list of who cannot
+# satisfy MFA once SMS and voice are retired.
+*_MfaSatisfied.csv
+*_MfaNeedsSetup.csv
+
 # -ExportFixScript writes a remediation script naming real users, and
 # Compare-EntraSmsVoiceAssessment writes its diff beside the exports it compared.
 # Both land wherever -OutputPath points, which is not always under reports/.

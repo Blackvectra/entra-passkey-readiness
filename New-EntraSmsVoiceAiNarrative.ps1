@@ -103,12 +103,12 @@ begin {
         'LegacyPerUserMfaInForce', 'LegacyPerUserMfaUnreadable',
         'MigrationCandidates', 'Critical', 'High', 'Moderate', 'Low', 'PasswordlessCapableInScope',
         'UsersWithPasskey', 'UsersWithoutPasskey', 'BlockedAtRetirement', 'BlockedAdminsAtRetirement',
-        'UsersInPasskeyScope', 'UsersInAuthenticatorScope',
+        'BlockedFromJul1', 'ExternalPhoneOnly', 'UsersInPasskeyScope', 'UsersInAuthenticatorScope',
         'BlockedOutsidePasskeyScope', 'BlockedOutsideAuthenticatorScope', 'BlockedWithNoDestination',
         'UsersDefaultingToPhonePrompt', 'UsersExcludedByPattern', 'UsersMissingFromReport',
         'StaleAccountsInActionList', 'NeverSignedInInActionList',
         'CampaignCandidates', 'NoPasskeyNonprivileged', 'CampaignPrivilegedOmitted',
-        'NoPasskeyPrivilegedOmitted', 'PrivilegedUsersFound',
+        'NoPasskeyPrivilegedOmitted', 'NoPasskeyExternalOmitted', 'CampaignExternalOmitted', 'PrivilegedUsersFound',
         'CampaignGroupImportCount', 'CampaignGroupUnlicensedOmitted', 'CampaignGroupLicenseUnknownOmitted'
     )
 
@@ -405,9 +405,13 @@ begin {
         # parameter used only inside a scriptblock).
         $figures = $Assessment
         $add = {
-            param([string]$Check, [string[]]$Fields, [scriptblock]$Test, [scriptblock]$Describe)
+            param([string]$Check, [string[]]$Fields, [scriptblock]$Test, [scriptblock]$Describe, [string[]]$AbsentAsZero = @())
             $values = @{}
             foreach ($field in $Fields) { $values[$field] = $figures[$field] }
+            # A field a summary predates, where its absence has a known meaning: the external
+            # hold-back counts read 0 from a build that left external users on the lists. Not
+            # in $Fields, so a missing one cannot turn the check into 'not checked'.
+            foreach ($field in $AbsentAsZero) { $values[$field] = if ($null -eq $figures[$field]) { 0 } else { $figures[$field] } }
             $missing = @($Fields | Where-Object { $null -eq $values[$_] })
             $result = if ($missing.Count -gt 0) { 'not checked' } elseif (& $Test $values) { 'passed' } else { 'failed' }
             $detail = if ($missing.Count -gt 0) { "Not assessed: $($missing -join ', ')." } else { & $Describe $values }
@@ -422,23 +426,25 @@ begin {
             param($v) "UsersWithPasskey $($v.UsersWithPasskey) + UsersWithoutPasskey $($v.UsersWithoutPasskey) + UsersMissingFromReport $($v.UsersMissingFromReport) should equal EnabledUsersAssessed $($v.EnabledUsersAssessed)."
         }
 
-        # The no-passkey list (kept + privileged held back) is every enabled user without a
-        # passkey except those excluded by pattern, and only those can explain a gap. A list
-        # short by more than that has dropped someone -- the bug a live run had, where a user
-        # with nothing registered was skipped as unknown.
+        # The no-passkey list (kept + privileged held back + external held back) is every
+        # enabled user without a passkey except those excluded by pattern, and only those can
+        # explain a gap. A list short by more than that has dropped someone -- the bug a live
+        # run had, where a user with nothing registered was skipped as unknown.
         & $add 'NoPasskeyList' @('NoPasskeyNonprivileged', 'NoPasskeyPrivilegedOmitted', 'UsersWithoutPasskey', 'UsersExcludedByPattern') {
             param($v)
-            $listed = $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted
+            $listed = $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted + $v.NoPasskeyExternalOmitted
             $listed -le $v.UsersWithoutPasskey -and $listed -ge ($v.UsersWithoutPasskey - $v.UsersExcludedByPattern)
         } {
-            param($v) "NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted) should be between UsersWithoutPasskey $($v.UsersWithoutPasskey) minus UsersExcludedByPattern $($v.UsersExcludedByPattern), and UsersWithoutPasskey."
-        }
+            param($v) "NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted) + NoPasskeyExternalOmitted $($v.NoPasskeyExternalOmitted) should be between UsersWithoutPasskey $($v.UsersWithoutPasskey) minus UsersExcludedByPattern $($v.UsersExcludedByPattern), and UsersWithoutPasskey."
+        } @('NoPasskeyExternalOmitted')
 
         & $add 'SmsVoiceSubset' @('CampaignCandidates', 'CampaignPrivilegedOmitted', 'NoPasskeyNonprivileged', 'NoPasskeyPrivilegedOmitted') {
-            param($v) $v.CampaignCandidates + $v.CampaignPrivilegedOmitted -le $v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted
+            param($v)
+            ($v.CampaignCandidates + $v.CampaignPrivilegedOmitted + $v.CampaignExternalOmitted) -le
+                ($v.NoPasskeyNonprivileged + $v.NoPasskeyPrivilegedOmitted + $v.NoPasskeyExternalOmitted)
         } {
-            param($v) "CampaignCandidates $($v.CampaignCandidates) + CampaignPrivilegedOmitted $($v.CampaignPrivilegedOmitted) should not exceed NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted)."
-        }
+            param($v) "CampaignCandidates $($v.CampaignCandidates) + CampaignPrivilegedOmitted $($v.CampaignPrivilegedOmitted) + CampaignExternalOmitted $($v.CampaignExternalOmitted) should not exceed NoPasskeyNonprivileged $($v.NoPasskeyNonprivileged) + NoPasskeyPrivilegedOmitted $($v.NoPasskeyPrivilegedOmitted) + NoPasskeyExternalOmitted $($v.NoPasskeyExternalOmitted)."
+        } @('CampaignExternalOmitted', 'NoPasskeyExternalOmitted')
 
         # The import file is cut from the no-passkey list and every user on it lands in one of
         # three license states, so the parts sum exactly.
@@ -462,6 +468,36 @@ begin {
             $v.BlockedAdminsAtRetirement -le $v.BlockedAtRetirement
         } {
             param($v) "BlockedWithNoDestination $($v.BlockedWithNoDestination) and BlockedAdminsAtRetirement $($v.BlockedAdminsAtRetirement) should not exceed BlockedAtRetirement $($v.BlockedAtRetirement), which should not exceed MigrationCandidates $($v.MigrationCandidates)."
+        }
+
+        # External users with only a phone are counted apart from BlockedAtRetirement, over the
+        # same migration candidates, so the two together still fit inside them. A separate check
+        # rather than a fifth field on 'Blocked', so a summary from a build that predates
+        # ExternalPhoneOnly keeps its 'Blocked' check instead of turning it to 'not checked'.
+        & $add 'BlockedWithExternal' @('BlockedAtRetirement', 'ExternalPhoneOnly', 'MigrationCandidates') {
+            param($v) $v.BlockedAtRetirement + $v.ExternalPhoneOnly -le $v.MigrationCandidates
+        } {
+            param($v) "BlockedAtRetirement $($v.BlockedAtRetirement) + ExternalPhoneOnly $($v.ExternalPhoneOnly) should not exceed MigrationCandidates $($v.MigrationCandidates)."
+        }
+
+        # A part of BlockedAtRetirement, so never more than it. Null when the assessment could
+        # not tell who is an active Global Administrator, and the check then reads not checked.
+        & $add 'BlockedLater' @('BlockedFromJul1', 'BlockedAtRetirement') {
+            param($v) $v.BlockedFromJul1 -le $v.BlockedAtRetirement
+        } {
+            param($v) "BlockedFromJul1 $($v.BlockedFromJul1) should not exceed BlockedAtRetirement $($v.BlockedAtRetirement)."
+        }
+
+        # A user in either policy's scope is a migration candidate unless excluded by pattern:
+        # the scope counts run over every enabled row, the candidates over the same rows minus
+        # the excluded ones. So neither scope can exceed the candidates by more than the
+        # exclusions. The scopes overlap, so each is checked alone rather than summed.
+        & $add 'PolicyScope' @('InSmsPolicyScope', 'InVoicePolicyScope', 'UsersExcludedByPattern', 'MigrationCandidates') {
+            param($v)
+            $v.InSmsPolicyScope - $v.UsersExcludedByPattern -le $v.MigrationCandidates -and
+            $v.InVoicePolicyScope - $v.UsersExcludedByPattern -le $v.MigrationCandidates
+        } {
+            param($v) "InSmsPolicyScope $($v.InSmsPolicyScope) and InVoicePolicyScope $($v.InVoicePolicyScope), each minus UsersExcludedByPattern $($v.UsersExcludedByPattern), should not exceed MigrationCandidates $($v.MigrationCandidates)."
         }
 
         & $add 'Candidates' @('MigrationCandidates', 'EnabledUsersAssessed') {
@@ -525,7 +561,11 @@ begin {
                 PasskeyAutoEnablement = $passkeyAutoEnablement.ToString('yyyy-MM-dd')
                 SmsVoiceRetirement    = $smsVoiceRetirement.ToString('yyyy-MM-dd')
                 CountedFrom           = $countedFrom.ToString('yyyy-MM-dd')
-                DaysUntilRetirement   = ($smsVoiceRetirement - $countedFrom).Days
+                # Clamped at zero, as the report's tile is: a negative count invites the
+                # model to write "-14 days until retirement". RetirementPassed says which
+                # side of the date the assessment was on, so a zero is never read as "today".
+                DaysUntilRetirement   = [math]::Max(0, ($smsVoiceRetirement - $countedFrom).Days)
+                RetirementPassed      = $countedFrom -ge $smsVoiceRetirement
             }
             Assessment = $assessment
             DataChecks = @(Get-NarrativeDataCheck -Assessment $assessment)
@@ -544,8 +584,18 @@ users sign in with SMS or voice codes that Microsoft retires on the retirement d
 The reader is a business owner, not an engineer. Write plainly, in US English.
 
 The data is a JSON object of aggregate counts from one tenant. Field meanings:
-- BlockedAtRetirement: users whose only MFA method is a phone. They cannot sign in after the
-  retirement date until they register something else. The number to drive to zero.
+- BlockedAtRetirement: users whose only MFA method is a phone. From the retirement date they
+  meet a passkey registration prompt they cannot skip, and cannot get in until they complete it. The number to drive to zero.
+- BlockedFromJul1: the part of BlockedAtRetirement who are active Global Administrators.
+  Microsoft gives them until 1 July 2027 instead of 1 February 2027. Null means the assessment
+  could not tell; then say every blocked user should be treated as due on 1 February.
+- ExternalPhoneOnly: external (guest or B2B) users whose only MFA method here is a phone. They are
+  NOT in BlockedAtRetirement; report them as a separate group. Microsoft gives them until 1 July
+  2027, and they cannot register a passkey in this tenant yet (Microsoft plans it for early 2027).
+  Never tell the client to have them register a passkey. The advice is: have them register
+  Microsoft Authenticator or another method that survives, in this tenant, or trust MFA from
+  their home organization in cross-tenant access settings if it uses Microsoft Entra. Do not say
+  what Microsoft's sign-in prompt does for them; Microsoft does not document it.
 - BlockedWithNoDestination: of those, users outside the scope of every method that survives. No
   campaign moves them until a policy changes. Always first if above zero.
 - UsersWithPasskey / UsersWithoutPasskey: registered passkeys over every enabled user.
@@ -553,13 +603,15 @@ The data is a JSON object of aggregate counts from one tenant. Field meanings:
 - Critical/High/Moderate/Low: risk bands over MigrationCandidates, not over every user.
 - NoPasskeyNonprivileged: enabled, nonprivileged users with no passkey registered.
   CampaignCandidates: the part of them who also hold a phone method. Privileged accounts are
-  held out of both (NoPasskeyPrivilegedOmitted) and handled one by one.
+  held out of both (NoPasskeyPrivilegedOmitted) and handled one by one. External users are held
+  out of both too (NoPasskeyExternalOmitted, CampaignExternalOmitted), because they cannot
+  register a passkey in this tenant; a privileged external user is counted as privileged only.
 - CampaignGroupImportCount: the licensed users of NoPasskeyNonprivileged, the people the passkey
   campaign actually reaches. CampaignGroupUnlicensedOmitted hold no license and
   CampaignGroupLicenseUnknownOmitted could not be read; both are left out of the campaign. Size
   the campaign action by CampaignGroupImportCount and name the two left-out counts, so a reader
   comparing it with the number of people without a passkey sees where the difference went.
-- UsersDefaultingToPhonePrompt: not locked out, but still prompted for the phone by default.
+- UsersDefaultingToPhonePrompt: not stopped at sign-in, but still prompted for the phone by default.
 - CaRegistrationBlockingEnabled: enabled Conditional Access policies that block the page where
   users register a passkey, under some or all conditions. Microsoft applies them before the
   registration nudge, so above zero means the campaign may not reach everyone.
@@ -599,6 +651,11 @@ Rules, all mandatory:
   readiness. Describe what the numbers show and what to do next.
 - Use no date but those in the Dates object. DaysUntilRetirement counts from CountedFrom,
   the day of the assessment, not from Today; say "as of" that date if you use it.
+- When RetirementPassed is true, the retirement had already happened when the tenant was
+  assessed: write about it in the past tense, give no countdown, and describe users stopped
+  at sign-in as stopped now, not as about to be.
+- Say users are stopped at sign-in, never locked out: Microsoft states nobody is locked out on
+  the retirement date; they must register a passkey before they can continue.
 - Each action names, in population, the one field whose people it acts on.
 - 2 to 6 actions, most urgent first. Headline one sentence. Summary at most 120 words.
 '@
@@ -827,7 +884,7 @@ $($caveatItems -join "`n")
 $($sentRows -join "`n")
 </table>
 </details>
-<footer>Written as of $(ConvertTo-SafeHtml $Payload.Dates.Today). Microsoft-provided SMS and voice MFA retires on $(ConvertTo-SafeHtml $Payload.Dates.SmsVoiceRetirement).</footer>
+<footer>Written as of $(ConvertTo-SafeHtml $Payload.Dates.Today). Microsoft-provided SMS and voice MFA $(if ($Payload.Dates.RetirementPassed) { 'was retired' } else { 'retires' }) on $(ConvertTo-SafeHtml $Payload.Dates.SmsVoiceRetirement).</footer>
 </body>
 </html>
 "@
